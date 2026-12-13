@@ -174,3 +174,36 @@ def test_pod_server_routes():
             assert "V2 jobs" in v1_json["error"]
 
     asyncio.run(run_checks())
+
+
+def test_patch_v2_media_placeholders_in_json_widget():
+    timeline = json.dumps({
+        "segments": [
+            {"id": "1", "imageFile": "{{media:images[0]}}"},
+            {"id": "2", "imageFile": "{{media:images[1]}}"},
+        ],
+        "video": "{{media:video}}",
+        "audio": "{{media:audio}}",
+    })
+    graph = {
+        "724": {
+            "class_type": "LTXDirector",
+            "inputs": {"timeline_data": timeline},
+        }
+    }
+    original = json.dumps(graph, sort_keys=True)
+    with patch.object(worker, "_upload", side_effect=lambda fname, _d: f"up_{fname}"), \
+         patch.object(worker, "_media_bytes", return_value=b"x"):
+        patched = worker._patch_v2(graph, {
+            "job_name": "dir",
+            "images": ["A", "B"],
+            "video": "V",
+            "audio": "AU",
+        })
+
+    assert json.dumps(graph, sort_keys=True) == original
+    parsed = json.loads(patched["724"]["inputs"]["timeline_data"])
+    assert parsed["segments"][0]["imageFile"] == "up_dir_0.png"
+    assert parsed["segments"][1]["imageFile"] == "up_dir_1.png"
+    assert parsed["video"] == "up_dir.mp4"
+    assert parsed["audio"] == "up_dir.wav"

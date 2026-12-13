@@ -23,6 +23,7 @@ flowchart TD
   - Requires `input.prompt_graph` as a non-empty ComfyUI API-format dict.
   - Rejects legacy V1 `workflow` templates and UI-canvas graphs (`nodes` list without `class_type`).
   - Uploads `images` (list), `video`, and `audio` to ComfyUI and patches them via `media_targets` (`{"images": ["<node_id>:<widget>"], "video": [...], "audio": [...]}`) or sequential loader fallback.
+  - Substitutes generic `{{media:images[i]}}`, `{{media:video}}`, and `{{media:audio}}` placeholders inside any string/JSON widget (e.g. `LTXDirector.timeline_data`).
   - Prunes unfed `LoadImage`, `LoadVideo`, and `LoadAudio` nodes (cascading emptied consumers) and expands `%date:...%` tokens.
   - Applies optional `input.params` (`{"<node_id>:<widget>": value}`) overrides.
 - **Introspection:**

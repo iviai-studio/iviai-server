@@ -2,6 +2,13 @@
 
 All notable changes to `runpod-forgehub` are documented in this file.
 
+## [Unreleased]
+
+### Added
+- Generic `{{media:images[i]}}`, `{{media:video}}`, and `{{media:audio}}` placeholder substitution in `handler.py` (`_patch_v2`) for JSON/string widgets.
+- Added `ComfyUI-MiniMaxH3-Director-Enhanced` custom node to `Dockerfile`.
+- Unit test coverage for media placeholder substitution in `tests/test_handler_v2.py`.
+
 ## [0.1.0] - 2026-12-13
 
 ### Added

@@ -233,6 +233,36 @@ def _expand_date_tokens(prompt: dict[str, Any]) -> dict[str, Any]:
     return prompt
 
 
+def _replace_media_placeholders(
+    prompt: dict[str, Any],
+    images: list[str],
+    video_name: str | None,
+    audio_name: str | None,
+) -> None:
+    """Replace {{media:images[i]}}, {{media:video}}, {{media:audio}} inside string inputs."""
+    def _sub(match: re.Match[str]) -> str:
+        token = match.group(1)
+        if token == "video":
+            return video_name or ""
+        if token == "audio":
+            return audio_name or ""
+        m = re.match(r"^images\[(\d+)\]$", token)
+        if m:
+            idx = int(m.group(1))
+            return images[idx] if 0 <= idx < len(images) else ""
+        return match.group(0)
+
+    for node in prompt.values():
+        if not isinstance(node, dict):
+            continue
+        inputs = node.get("inputs")
+        if not isinstance(inputs, dict):
+            continue
+        for k, v in list(inputs.items()):
+            if isinstance(v, str) and "{{media:" in v:
+                inputs[k] = re.sub(r"\{\{media:([^}]+)\}\}", _sub, v)
+
+
 def _patch_v2(prompt: dict[str, Any], job: dict[str, Any]) -> dict[str, Any]:
     """Upload input media and inject into a pre-resolved V2 prompt_graph."""
     prompt = copy.deepcopy(prompt)
@@ -283,6 +313,7 @@ def _patch_v2(prompt: dict[str, Any], job: dict[str, Any]) -> dict[str, Any]:
             if isinstance(node, dict) and "LoadAudio" in node.get("class_type", ""):
                 _set_loader_audio(node.setdefault("inputs", {}), audio_name)
 
+    _replace_media_placeholders(prompt, images, video_name, audio_name)
     _prune_unfed_loaders(prompt, images, video_name, audio_name)
     return _expand_date_tokens(prompt)
 

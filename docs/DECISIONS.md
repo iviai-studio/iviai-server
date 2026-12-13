@@ -34,3 +34,10 @@
 - **Context:** Users deploy the same stack on RunPod Pods (for interactive ComfyUI + ForgeHub API) and RunPod Serverless.
 - **Decision:** Automate gated unit tests + Docker build/push to `ghcr.io/marcoscmonteiro/runpod-forgehub` on `main` and `v*` tags, publishing both `latest` and `pod` tags (plus `workflow_dispatch` overrides for `model_profiles` and `extra_tag`).
 - **Consequences:** Ready-to-use Pod and Serverless images are built automatically on every verified push.
+
+## ADR-006: Generic Media Placeholders (`{{media:...}}`) in V2 Prompt Graphs
+- **Date:** 2026-12-13
+- **Status:** Accepted
+- **Context:** Multi-scene Director nodes (such as `LTXDirector`) and future composite nodes reference uploaded media filenames inside JSON string widgets (`timeline_data`) rather than dedicated `LoadImage`/`LoadVideo`/`LoadAudio` nodes.
+- **Decision:** Support `{{media:images[i]}}`, `{{media:video}}`, and `{{media:audio}}` placeholder substitution across all string inputs in `_patch_v2()`, and include `ComfyUI-MiniMaxH3-Director-Enhanced` in the image.
+- **Consequences:** ForgeHub can compile complex multi-scene timelines referencing uploaded media without adding model-specific logic to `handler.py`.
