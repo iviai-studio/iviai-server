@@ -1,0 +1,176 @@
+"""Unit tests for runpod-forgehub V2-only handler and pod_server."""
+
+import asyncio
+import json
+import sys
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+from aiohttp.test_utils import TestClient, TestServer
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+import handler as worker  # noqa: E402
+import pod_server  # noqa: E402
+
+
+def test_health_action():
+    res = asyncio.run(worker.handler({"id": "h1", "input": {"action": "health"}}))
+    assert res["status"] == "ok"
+    assert res["api_version"] == 2
+    assert "v2_only" in res["capabilities"]
+    assert "object_info" in res["capabilities"]
+    assert res["profiles"] == ["core", "mmh3"]
+
+
+def test_object_info_action():
+    async def fake_ensure():
+        return None
+
+    with patch.object(worker, "_ensure_comfy", side_effect=fake_ensure), \
+         patch.object(worker, "_http", return_value=json.dumps({"KSampler": {"input": {}}}).encode()) as mock_http:
+        res = asyncio.run(worker.handler({"id": "o1", "input": {"action": "object_info"}}))
+        assert "KSampler" in res["object_info"]
+        mock_http.assert_called_with("/object_info", None, 60)
+
+        res2 = asyncio.run(worker.handler({"id": "o2", "input": {"action": "object_info", "node_class": "KSampler"}}))
+        assert "KSampler" in res2["object_info"]
+        mock_http.assert_called_with("/object_info/KSampler", None, 60)
+
+
+def test_v1_payload_rejected():
+    with pytest.raises(ValueError, match="V2 jobs"):
+        asyncio.run(worker.handler({"id": "v1", "input": {"workflow": "MiniMaxH3-Turbo-T2VA.json", "prompt": "hi"}}))
+
+    with pytest.raises(ValueError, match="API format"):
+        asyncio.run(worker.handler({"id": "ui", "input": {"prompt_graph": {"nodes": [], "links": []}}}))
+
+
+def test_patch_v2_explicit_targets_and_immutability():
+    graph = {
+        "1": {
+            "class_type": "LoadImage",
+            "inputs": {
+                "image": "default.png",
+                "LoadImageMiniState": "default.png",
+                "LoadImagePixState": json.dumps({"orig_name": "default.png"}),
+            },
+        },
+        "2": {"class_type": "LoadVideo", "inputs": {"file": "default.mp4"}},
+        "3": {"class_type": "VHS_LoadVideo", "inputs": {"video": "default2.mp4"}},
+        "4": {"class_type": "LoadAudio", "inputs": {"audio": "default.wav"}},
+        "5": {"class_type": "SaveVideo", "inputs": {"filename_prefix": "out_%date:yyyy-MM-dd%"}},
+    }
+    original = json.dumps(graph, sort_keys=True)
+    uploaded = []
+
+    def fake_upload(fname, _data):
+        uploaded.append(fname)
+        return f"up_{fname}"
+
+    job = {
+        "job_name": "test-job",
+        "images": ["AAAA"],
+        "video": "BBBB",
+        "audio": "CCCC",
+        "media_targets": {
+            "images": ["1:image"],
+            "video": ["2:file"],
+            "audio": ["4:audio"],
+        },
+    }
+    with patch.object(worker, "_upload", side_effect=fake_upload), \
+         patch.object(worker, "_media_bytes", return_value=b"bytes"):
+        patched = worker._patch_v2(graph, job)
+
+    assert json.dumps(graph, sort_keys=True) == original
+    assert patched["1"]["inputs"]["image"] == "up_test-job_0.png"
+    assert patched["1"]["inputs"]["LoadImageMiniState"] == "up_test-job_0.png"
+    assert json.loads(patched["1"]["inputs"]["LoadImagePixState"])["orig_name"] == "up_test-job_0.png"
+    assert patched["2"]["inputs"]["file"] == "up_test-job.mp4"
+    assert patched["4"]["inputs"]["audio"] == "up_test-job.wav"
+    assert "%date:" not in patched["5"]["inputs"]["filename_prefix"]
+
+
+def test_patch_v2_sequential_fallback_and_prune_cascade():
+    graph = {
+        "10": {"class_type": "LoadImage", "inputs": {"image": "a.png"}},
+        "11": {"class_type": "LoadImage", "inputs": {"image": "unused.png"}},
+        "12": {"class_type": "ImageResize", "inputs": {"image": ["11", 0]}},
+        "13": {"class_type": "LoadAudio", "inputs": {"audio": "unused.wav"}},
+        "14": {"class_type": "SaveImage", "inputs": {"images": ["10", 0]}},
+    }
+    with patch.object(worker, "_upload", return_value="uploaded_0.png"), \
+         patch.object(worker, "_media_bytes", return_value=b"x"):
+        patched = worker._patch_v2(graph, {"job_name": "seq", "images": ["AAAA"]})
+
+    assert patched["10"]["inputs"]["image"] == "uploaded_0.png"
+    assert "11" not in patched
+    assert "12" not in patched
+    assert "13" not in patched
+    assert "14" in patched
+
+
+def test_handler_end_to_end_mocked():
+    graph = {
+        "1": {"class_type": "CLIPTextEncode", "inputs": {"text": "old"}},
+        "2": {"class_type": "SaveImage", "inputs": {"images": ["1", 0]}},
+    }
+    fake_history = {
+        "outputs": {
+            "2": {"images": [{"filename": "res.png", "subfolder": "", "type": "output"}]}
+        }
+    }
+
+    async def fake_ensure():
+        return None
+
+    async def fake_wait(_prompt):
+        return fake_history
+
+    with patch.object(worker, "_ensure_comfy", side_effect=fake_ensure), \
+         patch.object(worker, "_queue_and_wait", side_effect=fake_wait), \
+         patch.object(worker, "_http", return_value=b"PNGDATA"):
+        res = asyncio.run(worker.handler({
+            "id": "e2e",
+            "input": {"prompt_graph": graph, "params": {"1:text": "new prompt"}},
+        }))
+
+    assert len(res["outputs"]) == 1
+    assert res["outputs"][0]["filename"] == "res.png"
+    assert "b64" in res["outputs"][0]
+
+
+def test_pod_server_routes():
+    async def run_checks():
+        async def fake_ensure():
+            return None
+
+        app = pod_server.create_app()
+        async with TestClient(TestServer(app)) as client:
+            resp = await client.get("/health")
+            assert resp.status == 200
+            data = await resp.json()
+            assert data["api_version"] == 2
+            assert data["mode"] == "pod"
+
+            with patch.object(worker, "_ensure_comfy", side_effect=fake_ensure), \
+                 patch.object(worker, "_http", return_value=json.dumps({"LoadImage": {}}).encode()):
+                oi = await client.get("/object_info")
+                assert oi.status == 200
+                assert "LoadImage" in (await oi.json())
+
+            hs = await client.post("/runsync", json={"input": {"action": "health"}})
+            assert hs.status == 200
+            assert (await hs.json())["status"] == "COMPLETED"
+
+            v1 = await client.post("/runsync", json={"input": {"workflow": "MiniMaxH3-Turbo-T2VA.json"}})
+            assert v1.status == 200
+            v1_json = await v1.json()
+            assert v1_json["status"] == "FAILED"
+            assert "V2 jobs" in v1_json["error"]
+
+    asyncio.run(run_checks())

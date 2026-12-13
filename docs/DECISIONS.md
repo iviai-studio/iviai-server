@@ -1,0 +1,36 @@
+# Decision Log
+
+## ADR-001: Sibling Repository Decoupled from Legacy `runpod-minimax-h3`
+- **Date:** 2026-12-13
+- **Status:** Accepted
+- **Context:** `runpod-minimax-h3` serves legacy V1 workflows and is tied to MiniMax H3. Modifying it in-place risked breaking existing V1 endpoints and coupling future models to legacy code.
+- **Decision:** Create `runpod-forgehub` as a clean sibling repository while keeping `runpod-minimax-h3` frozen as legacy.
+- **Consequences:** Zero regression risk on legacy endpoints, clean RunPod Hub compatibility, and independent CI/CD.
+
+## ADR-002: Strict V2-Only `prompt_graph` Contract
+- **Date:** 2026-12-13
+- **Status:** Accepted
+- **Context:** Supporting both V1 `workflow` templates and V2 `prompt_graph` payloads in the same worker perpetuates model-specific `_patch()` heuristics.
+- **Decision:** Require `input.prompt_graph` in ComfyUI API format and fail fast on V1 `workflow` or UI-canvas payloads.
+- **Consequences:** Worker code stays small and model-agnostic; ForgeHub owns V1→V2 transpilation and parameter resolution.
+
+## ADR-003: Modular `MODEL_PROFILES` Manifests
+- **Date:** 2026-12-13
+- **Status:** Accepted
+- **Context:** A monolithic `models-manifest.txt` cannot scale cleanly across multiple model families without forcing every volume to download every model.
+- **Decision:** Split manifests into `manifests/<profile>.txt` (`core.txt`, `mmh3.txt`, etc.) selected via `MODEL_PROFILES` (default `core,mmh3`).
+- **Consequences:** One image serves both dedicated single-family endpoints and multi-model Pods.
+
+## ADR-004: ComfyUI `/object_info` Introspection on Pod and Serverless
+- **Date:** 2026-12-13
+- **Status:** Accepted
+- **Context:** ForgeHub's Workflow Studio and V1→V2 transpiler need to discover available models and node widget schemas on the remote worker, matching Comfy Cloud capabilities.
+- **Decision:** Expose `action: "object_info"` in `handler.py` and `GET /object_info` (plus `/object_info/{node_class}`) in `pod_server.py`.
+- **Consequences:** ForgeHub can introspect RunPod workers dynamically without hardcoding model filenames.
+
+## ADR-005: Dual-Mode Docker Image Automated via GitHub Actions
+- **Date:** 2026-12-13
+- **Status:** Accepted
+- **Context:** Users deploy the same stack on RunPod Pods (for interactive ComfyUI + ForgeHub API) and RunPod Serverless.
+- **Decision:** Automate gated unit tests + Docker build/push to `ghcr.io/marcoscmonteiro/runpod-forgehub` on `main` and `v*` tags, publishing both `latest` and `pod` tags (plus `workflow_dispatch` overrides for `model_profiles` and `extra_tag`).
+- **Consequences:** Ready-to-use Pod and Serverless images are built automatically on every verified push.

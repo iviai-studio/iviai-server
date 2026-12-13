@@ -1,0 +1,110 @@
+#!/bin/bash
+# Dual-mode entrypoint (RunPod Serverless + RunPod Pod) for runpod-forgehub (V2-only).
+set -e
+
+MODE="${RUN_MODE:-auto}"
+if [ "$MODE" = "auto" ]; then
+    if [ -n "${RUNPOD_ENDPOINT_ID:-}" ]; then
+        MODE="serverless"
+    elif [ -n "${RUNPOD_POD_ID:-}" ]; then
+        MODE="pod"
+    else
+        MODE="serverless"
+    fi
+fi
+
+if [ -z "${VOL_ROOT:-}" ]; then
+    if [ -d /runpod-volume ]; then
+        VOL_ROOT="/runpod-volume"
+    else
+        VOL_ROOT="/workspace"
+    fi
+fi
+export VOL_ROOT
+
+if [ "$MODE" = "pod" ] && [ "${COMFYUI_DIR:-/workspace/runpod-slim/ComfyUI}" = "/workspace/runpod-slim/ComfyUI" ] && [ "$VOL_ROOT" = "/workspace" ]; then
+    COMFYUI_DIR="/opt/comfyui-baked"
+else
+    COMFYUI_DIR="${COMFYUI_DIR:-/workspace/runpod-slim/ComfyUI}"
+fi
+export COMFYUI_DIR
+export PATH="${COMFYUI_DIR}/.venv-${VENV_SUFFIX:-cu130}/bin:$PATH"
+
+echo "entrypoint: mode=${MODE} vol_root=${VOL_ROOT} comfy_dir=${COMFYUI_DIR} profiles=${MODEL_PROFILES:-core,mmh3}"
+
+PREP_DONE="${PREP_DONE:-/tmp/comfy-prep.done}"
+rm -f "$PREP_DONE"
+
+(
+    set -e
+    trap 'touch "$PREP_DONE"' EXIT
+
+    BAKED="/opt/comfyui-baked"
+
+    if [ ! -f "$COMFYUI_DIR/main.py" ]; then
+        echo "Materializing baked ComfyUI into workspace..."
+        mkdir -p "$COMFYUI_DIR"
+        cp -rP --preserve=mode --no-preserve=timestamps,ownership "$BAKED/." "$COMFYUI_DIR/"
+    fi
+
+    cat > "$COMFYUI_DIR/extra_model_paths.yaml" << YAML
+runpod_volume:
+  base_path: ${VOL_ROOT}/models
+  checkpoints: checkpoints
+  diffusion_models: diffusion_models
+  unet: unet
+  loras: loras
+  vae: vae
+  text_encoders: text_encoders
+  clip_projections: clip_projections
+  LLM: LLM
+  clip: clip
+  clip_vision: clip_vision
+  vae_approx: vae_approx
+  ultralytics_bbox: ultralytics/bbox
+  ultralytics_segm: ultralytics/segm
+  sams: sams
+  upscale_models: upscale_models
+YAML
+
+    if [ -d "$VOL_ROOT" ]; then
+        cp -f --no-preserve=timestamps,ownership /opt/serverless/update-models.sh "${VOL_ROOT}/update-models.sh" 2>/dev/null || true
+        cp -f --no-preserve=timestamps,ownership /opt/serverless/models-deprecated.txt "${VOL_ROOT}/models-deprecated.txt" 2>/dev/null || true
+        mkdir -p "${VOL_ROOT}/manifests" 2>/dev/null || true
+        cp -rf --no-preserve=timestamps,ownership /opt/serverless/manifests/. "${VOL_ROOT}/manifests/" 2>/dev/null || true
+        chmod +x "${VOL_ROOT}/update-models.sh" 2>/dev/null || true
+    fi
+
+    if [ "${VOLUME_AUTOPOPULATE:-true}" = "true" ]; then
+        /opt/serverless/populate-volume.sh || echo "entrypoint: volume populate failed — jobs may error on missing models" >&2
+    fi
+
+    if [ -d "$VOL_ROOT" ]; then
+        mkdir -p "${VOL_ROOT}/models/tensorrt" "${VOL_ROOT}/models/onnx" "$COMFYUI_DIR/models"
+        for sub in tensorrt onnx; do
+            dest="$COMFYUI_DIR/models/$sub"
+            [ -d "$dest" ] && [ ! -L "$dest" ] && rm -rf "$dest"
+            ln -sfn "${VOL_ROOT}/models/$sub" "$dest"
+        done
+    fi
+) &
+
+if [ "$MODE" = "pod" ]; then
+    if [ "${START_SSH:-true}" = "true" ] && command -v sshd >/dev/null 2>&1; then
+        mkdir -p /var/run/sshd /root/.ssh
+        chmod 700 /root/.ssh
+        if [ -n "${PUBLIC_KEY:-}" ]; then
+            echo "$PUBLIC_KEY" >> /root/.ssh/authorized_keys
+            chmod 600 /root/.ssh/authorized_keys
+        fi
+        ssh-keygen -A >/dev/null 2>&1 || true
+        /usr/sbin/sshd || echo "entrypoint: sshd failed to start (continuing)" >&2
+    fi
+
+    export COMFYUI_LISTEN="${COMFYUI_LISTEN:-0.0.0.0}"
+    export COMFYUI_PORT="${COMFYUI_PORT:-8188}"
+
+    exec python3 /opt/serverless/pod_server.py
+fi
+
+exec python3 /opt/serverless/handler.py

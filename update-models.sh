@@ -1,0 +1,371 @@
+#!/usr/bin/env bash
+# update-models.sh — Sync modular model profiles & clean job outputs on a RunPod Network Volume.
+#
+# Usage:
+#   bash /workspace/update-models.sh [options]
+#
+# Env:
+#   HF_TOKEN         Hugging Face access token
+#   GITHUB_TOKEN     GitHub access token
+#   VOL_ROOT         Network volume mount point (auto-detected)
+#   MODEL_PROFILES   Comma-separated profile list (default: core,mmh3)
+#   MANIFEST_REPO    GitHub repo (default: marcoscmonteiro/runpod-forgehub)
+#   MANIFEST_BRANCH  GitHub branch or tag (default: main)
+set -uo pipefail
+
+REPO="${MANIFEST_REPO:-marcoscmonteiro/runpod-forgehub}"
+BRANCH="${MANIFEST_BRANCH:-main}"
+MODEL_PROFILES="${MODEL_PROFILES:-core,mmh3}"
+SCRIPT_PATH="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+DRY_RUN=0
+MISSING_ONLY=0
+USE_LOCAL=0
+NO_INSTALL=0
+SELF_UPDATE=0
+PRUNE_MODELS=0
+NO_GC=0
+CLEAN_OUTPUTS=0
+CLEAN_OUTPUTS_ONLY=0
+CLEAN_CACHE=0
+OLDER_THAN_DAYS=0
+VOL_ROOT_ARG=""
+
+usage() {
+    cat <<'EOF'
+Usage: bash update-models.sh [OPTIONS]
+
+Model sync options:
+  --profiles <csv>         Comma-separated model profiles (default: core,mmh3)
+  --dry-run                Show what would be downloaded, updated, or removed
+  --missing-only           Only download missing models (skip HEAD update checks)
+  --local                  Use local manifests/<profile>.txt on the volume
+  --branch <ref>           GitHub branch or tag (default: main)
+  --repo <owner/repo>      GitHub repository (default: marcoscmonteiro/runpod-forgehub)
+  --self-update            Update this script from GitHub before running
+  --prune-models           Move obsolete models (not in manifest) to models/.trash/
+  --no-gc                  Skip pre-download removal of models-deprecated.txt
+  --no-install             Do not auto-install aria2/curl via apt-get
+
+Output & cache cleanup options:
+  --clean-outputs          Clean job output directories on the volume after sync
+  --clean-outputs-only     Only clean job outputs (skip model sync)
+  --older-than <days>      With --clean-outputs*, only delete files older than N days
+  --clean-cache            Also remove models/.trash/, .xet_cache/, and .tmp_hf_* dirs
+
+General options:
+  --vol-root <path>        Override Network Volume mount path
+  -h, --help               Show this help message
+EOF
+}
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --profiles)           shift; MODEL_PROFILES="${1:-$MODEL_PROFILES}" ;;
+        --dry-run)            DRY_RUN=1 ;;
+        --missing-only)       MISSING_ONLY=1 ;;
+        --local)              USE_LOCAL=1 ;;
+        --no-install)         NO_INSTALL=1 ;;
+        --self-update)        SELF_UPDATE=1 ;;
+        --prune-models)       PRUNE_MODELS=1 ;;
+        --no-gc)              NO_GC=1 ;;
+        --clean-outputs)      CLEAN_OUTPUTS=1 ;;
+        --clean-outputs-only) CLEAN_OUTPUTS=1; CLEAN_OUTPUTS_ONLY=1 ;;
+        --clean-cache)        CLEAN_CACHE=1 ;;
+        --older-than)
+            shift
+            OLDER_THAN_DAYS="${1:-0}"
+            if ! [[ "$OLDER_THAN_DAYS" =~ ^[0-9]+$ ]]; then
+                echo "error: --older-than requires a non-negative integer" >&2
+                exit 2
+            fi
+            ;;
+        --branch)             shift; BRANCH="${1:-main}" ;;
+        --repo)               shift; REPO="${1:-$REPO}" ;;
+        --vol-root)           shift; VOL_ROOT_ARG="${1:-}" ;;
+        -h|--help)            usage; exit 0 ;;
+        *)                    echo "error: unknown option '$1' (use --help)" >&2; exit 2 ;;
+    esac
+    shift
+done
+
+load_pid1_env() {
+    local var="$1"
+    [ -n "${!var:-}" ] && return 0
+    [ -r /proc/1/environ ] || return 0
+    local val
+    val=$(tr '\0' '\n' < /proc/1/environ 2>/dev/null | awk -F= -v k="$var" '$1 == k { sub(/^[^=]*=/, ""); print; exit }')
+    if [ -n "$val" ]; then
+        printf -v "$var" '%s' "$val"
+        export "${var?}"
+    fi
+}
+
+for _v in HF_TOKEN HUGGINGFACE_TOKEN HUGGING_FACE_HUB_TOKEN GITHUB_TOKEN GH_TOKEN VOL_ROOT MODEL_PROFILES; do
+    load_pid1_env "$_v"
+done
+
+HF_TOKEN="${HF_TOKEN:-${HUGGINGFACE_TOKEN:-${HUGGING_FACE_HUB_TOKEN:-}}}"
+GITHUB_TOKEN="${GITHUB_TOKEN:-${GH_TOKEN:-}}"
+
+if [ -n "$VOL_ROOT_ARG" ]; then
+    VOL_ROOT="$VOL_ROOT_ARG"
+elif [ -n "${VOL_ROOT:-}" ] && [ -d "$VOL_ROOT" ]; then
+    :
+elif [ -d "$SCRIPT_DIR/models" ] || [ "$SCRIPT_DIR" = "/workspace" ] || [ "$SCRIPT_DIR" = "/runpod-volume" ]; then
+    VOL_ROOT="$SCRIPT_DIR"
+elif [ -d /workspace ]; then
+    VOL_ROOT="/workspace"
+elif [ -d /runpod-volume ]; then
+    VOL_ROOT="/runpod-volume"
+else
+    VOL_ROOT="$SCRIPT_DIR"
+fi
+
+if [ ! -d "$VOL_ROOT" ]; then
+    echo "error: volume root '$VOL_ROOT' does not exist" >&2
+    exit 1
+fi
+
+M="$VOL_ROOT/models"
+ETAG_DB="$M/.manifest.etags"
+
+echo "=================================================================="
+echo " runpod-forgehub — Network Volume Model Updater & Output Cleaner"
+echo "=================================================================="
+echo " Volume root : $VOL_ROOT"
+echo " Profiles    : $MODEL_PROFILES"
+echo " Free space  : $(df -h "$VOL_ROOT" | awk 'NR==2{print $4" free of "$2" ("$5" used)"}')"
+echo " Mode        : $([ "$DRY_RUN" = 1 ] && echo "DRY-RUN" || echo "LIVE")$([ "$CLEAN_OUTPUTS_ONLY" = 1 ] && echo " (outputs-only)" || true)"
+echo "=================================================================="
+
+bootstrap_tools() {
+    local need_pkgs=()
+    command -v curl >/dev/null 2>&1 || need_pkgs+=(curl ca-certificates)
+    if [ "$CLEAN_OUTPUTS_ONLY" = 0 ] && [ "$DRY_RUN" = 0 ]; then
+        command -v aria2c >/dev/null 2>&1 || need_pkgs+=(aria2)
+    fi
+    [ "${#need_pkgs[@]}" -eq 0 ] && return 0
+    [ "$NO_INSTALL" = 1 ] && return 0
+    if [ "$(id -u)" = "0" ] && command -v apt-get >/dev/null 2>&1; then
+        DEBIAN_FRONTEND=noninteractive apt-get update -qq && \
+            DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "${need_pkgs[@]}" || true
+    fi
+}
+
+gh_fetch() {
+    local url="$1" dest="$2"
+    local hdr=()
+    [ -n "$GITHUB_TOKEN" ] && hdr=(-H "Authorization: Bearer $GITHUB_TOKEN")
+    if command -v curl >/dev/null 2>&1; then
+        curl -fsSL --max-time 60 -H "User-Agent: runpod-forgehub-updater" "${hdr[@]}" -o "$dest" "$url"
+    elif command -v wget >/dev/null 2>&1; then
+        local whdr=()
+        [ -n "$GITHUB_TOKEN" ] && whdr=(--header="Authorization: Bearer $GITHUB_TOKEN")
+        wget -q --timeout=60 "${whdr[@]}" -O "$dest" "$url"
+    else
+        return 1
+    fi
+}
+
+get_saved_etag() {
+    local rel="$1"
+    [ -f "$ETAG_DB" ] || return 0
+    awk -F'\t' -v k="$rel" '$1 == k { print $2; exit }' "$ETAG_DB"
+}
+
+save_etag() {
+    local rel="$1" etag="$2" size="$3"
+    [ -z "$etag" ] && return 0
+    mkdir -p "$M"
+    local tmp="$ETAG_DB.tmp.$$"
+    if [ -f "$ETAG_DB" ]; then
+        awk -F'\t' -v k="$rel" '$1 != k' "$ETAG_DB" > "$tmp" 2>/dev/null || true
+    else
+        : > "$tmp"
+    fi
+    printf '%s\t%s\t%s\n' "$rel" "$etag" "$size" >> "$tmp"
+    mv -f "$tmp" "$ETAG_DB"
+}
+
+probe_remote() {
+    local url="$1"
+    REMOTE_SIZE=""
+    REMOTE_ETAG=""
+    command -v curl >/dev/null 2>&1 || return 1
+    local hdr=()
+    if [[ "$url" =~ ^https://huggingface\.co/ ]] && [ -n "$HF_TOKEN" ]; then
+        hdr=(-H "Authorization: Bearer $HF_TOKEN")
+    fi
+    local raw
+    raw=$(curl -sS -I --max-time 30 "${hdr[@]}" "$url" 2>/dev/null | tr -d '\r') || return 1
+    REMOTE_SIZE=$(printf '%s\n' "$raw" | awk -F': *' 'tolower($1)=="x-linked-size" {print $2; exit}')
+    REMOTE_ETAG=$(printf '%s\n' "$raw" | awk -F': *' 'tolower($1)=="x-linked-etag" {gsub(/"/, "", $2); print $2; exit}')
+    [ -z "$REMOTE_SIZE" ] && REMOTE_SIZE=$(printf '%s\n' "$raw" | awk -F': *' 'tolower($1)=="content-length" {print $2; exit}')
+    [ -z "$REMOTE_ETAG" ] && REMOTE_ETAG=$(printf '%s\n' "$raw" | awk -F': *' 'tolower($1)=="etag" {gsub(/"/, "", $2); print $2; exit}')
+    [[ "$REMOTE_SIZE" =~ ^[0-9]+$ ]] || REMOTE_SIZE=""
+    return 0
+}
+
+download_model() {
+    local url="$1" dest="$2" expected_size="${3:-}"
+    local dir name ok=0
+    dir="$(dirname "$dest")"
+    name="$(basename "$dest")"
+    mkdir -p "$dir"
+    local is_hf=0
+    [[ "$url" =~ ^https://huggingface\.co/ ]] && is_hf=1
+
+    if command -v aria2c >/dev/null 2>&1; then
+        local aria_hdr=()
+        [ "$is_hf" = 1 ] && [ -n "$HF_TOKEN" ] && aria_hdr=(--header="Authorization: Bearer $HF_TOKEN")
+        if aria2c -x 16 -s 16 -k 1M --continue=true --file-allocation=none \
+            --allow-overwrite=true --auto-file-renaming=false --max-tries=5 --retry-wait=3 --timeout=60 \
+            --summary-interval=15 --console-log-level=warn \
+            "${aria_hdr[@]}" -d "$dir" -o "$name.tmp" "$url" && [ -f "$dest.tmp" ]; then
+            ok=1
+        fi
+    fi
+    if [ "$ok" = 0 ] && command -v curl >/dev/null 2>&1; then
+        local curl_hdr=()
+        [ "$is_hf" = 1 ] && [ -n "$HF_TOKEN" ] && curl_hdr=(-H "Authorization: Bearer $HF_TOKEN")
+        if curl -fSL -C - --retry 5 --retry-delay 3 --connect-timeout 30 \
+            "${curl_hdr[@]}" -o "$dest.tmp" "$url" && [ -f "$dest.tmp" ]; then
+            ok=1
+        fi
+    fi
+    if [ "$ok" = 0 ]; then
+        echo "  FAILED: $name" >&2
+        return 1
+    fi
+    if [ -n "$expected_size" ]; then
+        local got_size
+        got_size=$(stat -c%s "$dest.tmp" 2>/dev/null || echo 0)
+        if [ "$got_size" != "$expected_size" ]; then
+            echo "  FAILED: $name size mismatch (got $got_size, expected $expected_size)" >&2
+            return 1
+        fi
+    fi
+    mv -f "$dest.tmp" "$dest"
+    return 0
+}
+
+human_bytes() {
+    awk -v b="${1:-0}" 'BEGIN {
+        split("B KB MB GB TB", u, " "); i = 1
+        while (b >= 1024 && i < 5) { b /= 1024; i++ }
+        printf "%.2f %s", b, u[i]
+    }'
+}
+
+bootstrap_tools
+
+sync_models() {
+    local manifest_active="/tmp/runpod-forgehub-manifest.$$.txt"
+    : > "$manifest_active"
+    mkdir -p "$VOL_ROOT/manifests"
+
+    IFS=',' read -ra PROFILES <<< "$MODEL_PROFILES"
+    for raw_p in "${PROFILES[@]}"; do
+        p="$(echo "$raw_p" | xargs)"
+        [ -z "$p" ] && continue
+        local p_local="$VOL_ROOT/manifests/${p}.txt"
+        local p_tmp="/tmp/manifest-${p}.$$.txt"
+        local loaded=0
+        if [ "$USE_LOCAL" = 0 ]; then
+            local p_url="https://raw.githubusercontent.com/${REPO}/${BRANCH}/manifests/${p}.txt"
+            if gh_fetch "$p_url" "$p_tmp" && [ -s "$p_tmp" ]; then
+                sed -i 's/\r$//' "$p_tmp" 2>/dev/null || true
+                cat "$p_tmp" >> "$manifest_active"
+                printf '\n' >> "$manifest_active"
+                [ "$DRY_RUN" = 0 ] && cp -f "$p_tmp" "$p_local" 2>/dev/null || true
+                loaded=1
+            fi
+            rm -f "$p_tmp"
+        fi
+        if [ "$loaded" = 0 ] && [ -f "$p_local" ]; then
+            cat "$p_local" >> "$manifest_active"
+            printf '\n' >> "$manifest_active"
+            loaded=1
+        fi
+        if [ "$loaded" = 0 ]; then
+            echo "[manifest] warning: profile '$p' not found remotely or locally" >&2
+        fi
+    done
+
+    if [ ! -s "$manifest_active" ]; then
+        rm -f "$manifest_active"
+        echo "error: no active profile manifests resolved for '$MODEL_PROFILES'" >&2
+        return 1
+    fi
+
+    if [ "$DRY_RUN" = 0 ] && command -v flock >/dev/null 2>&1; then
+        exec 9>"$VOL_ROOT/.populate.lock"
+        flock 9
+    fi
+
+    mkdir -p "$M"
+    local total done_n=0 c_dl=0 c_upd=0 c_ok=0 c_fail=0
+    total=$(grep -vc '^\s*\(#\|$\)' "$manifest_active" || true)
+
+    while IFS=$'\t' read -r sub name url; do
+        case "$sub" in ''|\#*) continue;; esac
+        done_n=$((done_n + 1))
+        local rel="$sub/$name"
+        local dest="$M/$rel"
+        if [ ! -f "$dest" ]; then
+            echo "[$done_n/$total] MISSING  $rel"
+            [ "$DRY_RUN" = 1 ] && { c_dl=$((c_dl + 1)); continue; }
+            probe_remote "$url" || true
+            if download_model "$url" "$dest" "$REMOTE_SIZE"; then
+                save_etag "$rel" "$REMOTE_ETAG" "${REMOTE_SIZE:-$(stat -c%s "$dest" 2>/dev/null || echo 0)}"
+                c_dl=$((c_dl + 1))
+            else
+                c_fail=$((c_fail + 1))
+            fi
+            continue
+        fi
+        if [ "$MISSING_ONLY" = 1 ]; then
+            echo "[$done_n/$total] OK       $rel (present)"
+            c_ok=$((c_ok + 1))
+            continue
+        fi
+        local local_size saved_etag reason=""
+        local_size=$(stat -c%s "$dest" 2>/dev/null || echo 0)
+        saved_etag=$(get_saved_etag "$rel")
+        if probe_remote "$url"; then
+            if [ -n "$REMOTE_SIZE" ] && [ "$local_size" != "$REMOTE_SIZE" ]; then
+                reason="size mismatch (local=${local_size}, remote=${REMOTE_SIZE})"
+            elif [ -n "$REMOTE_ETAG" ] && [ -n "$saved_etag" ] && [ "$saved_etag" != "$REMOTE_ETAG" ]; then
+                reason="remote etag changed"
+            fi
+            if [ -n "$reason" ]; then
+                echo "[$done_n/$total] UPDATE   $rel — $reason"
+                [ "$DRY_RUN" = 1 ] && { c_upd=$((c_upd + 1)); continue; }
+                if download_model "$url" "$dest" "$REMOTE_SIZE"; then
+                    save_etag "$rel" "$REMOTE_ETAG" "${REMOTE_SIZE:-$(stat -c%s "$dest" 2>/dev/null || echo 0)}"
+                    c_upd=$((c_upd + 1))
+                else
+                    c_fail=$((c_fail + 1))
+                fi
+            else
+                echo "[$done_n/$total] OK       $rel"
+                c_ok=$((c_ok + 1))
+            fi
+        else
+            echo "[$done_n/$total] WARN     $rel (HEAD check failed)"
+            c_ok=$((c_ok + 1))
+        fi
+    done < "$manifest_active"
+
+    rm -f "$manifest_active"
+    echo "── Summary: ok=$c_ok downloaded=$c_dl updated=$c_upd failed=$c_fail ──"
+    [ "$c_fail" -eq 0 ]
+}
+
+rc=0
+if [ "$CLEAN_OUTPUTS_ONLY" = 0 ]; then
+    sync_models || rc=$?
+fi
+exit "$rc"

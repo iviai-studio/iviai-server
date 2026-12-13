@@ -1,0 +1,75 @@
+{
+  "title": "ForgeHub V2 Worker - Multi-Model ComfyUI",
+  "description": "V2-only multi-model ComfyUI worker (Serverless + Pod) for ForgeHub. Executes pre-resolved API prompt_graph payloads with explicit media_targets and modular MODEL_PROFILES auto-provisioning.",
+  "type": "serverless",
+  "category": "video",
+  "config": {
+    "runsOn": "GPU",
+    "containerDiskInGb": 30,
+    "gpuCount": 1,
+    "gpuIds": "BLACKWELL_96",
+    "allowedCudaVersions": [
+      "13.0",
+      "13.1",
+      "13.2"
+    ],
+    "env": [
+      {
+        "key": "VOLUME_AUTOPOPULATE",
+        "input": {
+          "type": "boolean",
+          "name": "Auto-download models",
+          "description": "Download missing models for active MODEL_PROFILES to the attached network volume at worker boot.",
+          "default": true,
+          "trueValue": "true",
+          "falseValue": "false"
+        }
+      },
+      {
+        "key": "MODEL_PROFILES",
+        "input": {
+          "type": "string",
+          "name": "Model profiles",
+          "description": "Comma-separated manifest profiles under manifests/ (e.g. core,mmh3).",
+          "default": "core,mmh3"
+        }
+      },
+      {
+        "key": "JOB_TIMEOUT_S",
+        "input": {
+          "name": "Job timeout (seconds)",
+          "type": "number",
+          "description": "Max seconds a single generation job may run before the worker aborts it.",
+          "min": 60,
+          "max": 7200,
+          "default": 1800,
+          "advanced": true
+        }
+      },
+      {
+        "key": "COMFYUI_EXTRA_ARGS",
+        "input": {
+          "name": "ComfyUI extra args",
+          "type": "string",
+          "description": "Extra launch flags for ComfyUI.",
+          "default": "",
+          "advanced": true
+        }
+      },
+      {
+        "key": "COMFY_PREP_TIMEOUT_S",
+        "input": {
+          "name": "Prep wait timeout (seconds)",
+          "type": "number",
+          "description": "Max seconds ComfyUI waits for entrypoint materialization and model auto-populate.",
+          "min": 0,
+          "max": 7200,
+          "default": 900,
+          "advanced": true
+        }
+      }
+    ]
+  },
+  "version": "v0.1.0",
+  "changelog": "## v0.1.0\n\n- Initial V2-only multi-model dual-mode (Serverless + Pod) worker for ForgeHub\n- Modular manifests (`manifests/core.txt`, `manifests/mmh3.txt`) controlled by `MODEL_PROFILES`\n- `object_info` introspection (`action: \"object_info\"` and `GET /object_info`)\n"
+}

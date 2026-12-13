@@ -1,0 +1,130 @@
+name: Build and Publish Docker Image
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+    paths-ignore:
+      - "README.md"
+      - "CHANGELOG.md"
+      - ".runpod/**"
+      - "docs/**"
+  workflow_dispatch:
+    inputs:
+      model_profiles:
+        description: "Default MODEL_PROFILES baked into image ENV"
+        required: false
+        default: "core,mmh3"
+        type: string
+      extra_tag:
+        description: "Optional extra Docker tag (e.g. pod-mmh3)"
+        required: false
+        default: ""
+        type: string
+
+concurrency:
+  group: docker-publish-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: marcoscmonteiro/runpod-forgehub
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install test dependencies
+        run: pip install --no-cache-dir pytest aiohttp
+
+      - name: Run V2 unit tests
+        run: pytest tests/test_handler_v2.py -v
+
+  build-and-push:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - name: Free disk space on runner
+        run: |
+          df -h
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/share/boost /opt/hostedtoolcache/CodeQL
+          df -h
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Resolve build version
+        id: ver
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            BASE_VER="${GITHUB_REF_NAME}"
+          else
+            BASE_VER="$(jq -r '.version // "v0.1.0"' .runpod/hub.json 2>/dev/null || echo 'v0.1.0')"
+          fi
+          FULL_VER="${BASE_VER}-build.${GITHUB_RUN_NUMBER}"
+          echo "base=${BASE_VER}" >> "$GITHUB_OUTPUT"
+          echo "build=${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
+          echo "full=${FULL_VER}" >> "$GITHUB_OUTPUT"
+
+      - name: Extract Docker metadata (tags & labels)
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=raw,value=pod,enable={{is_default_branch}}
+            type=sha,prefix=sha-
+            type=ref,event=tag
+            type=raw,value=${{ github.event.inputs.extra_tag }},enable=${{ github.event.inputs.extra_tag != '' }}
+          labels: |
+            org.opencontainers.image.title=runpod-forgehub
+            org.opencontainers.image.version=${{ steps.ver.outputs.full }}
+            org.opencontainers.image.description=runpod-forgehub (${{ steps.ver.outputs.full }}) — V2-only multi-model ComfyUI dual-mode worker (Serverless + Pod)
+
+      - name: Build and push Docker image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          annotations: |
+            ${{ steps.meta.outputs.annotations }}
+            index:org.opencontainers.image.title=runpod-forgehub
+            index:org.opencontainers.image.version=${{ steps.ver.outputs.full }}
+            index:org.opencontainers.image.description=runpod-forgehub (${{ steps.ver.outputs.full }}) — V2-only multi-model ComfyUI dual-mode worker (Serverless + Pod)
+            manifest:org.opencontainers.image.description=runpod-forgehub (${{ steps.ver.outputs.full }}) — V2-only multi-model ComfyUI dual-mode worker (Serverless + Pod)
+          build-args: |
+            PROJECT_NAME=runpod-forgehub
+            APP_VERSION=${{ steps.ver.outputs.base }}
+            BUILD_NUMBER=${{ steps.ver.outputs.build }}
+            MODEL_PROFILES=${{ github.event.inputs.model_profiles || 'core,mmh3' }}
+          cache-from: type=registry,ref=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:buildcache
+          cache-to: type=registry,ref=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:buildcache,mode=max

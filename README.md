@@ -1,0 +1,45 @@
+# runpod-forgehub
+
+V2-only, multi-model ComfyUI dual-mode worker (RunPod **Serverless** + **Pod**) for [ForgeHub](https://github.com/marcoscmonteiro/ForgeHub).
+
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/BUSINESS.md](docs/BUSINESS.md), [docs/DECISIONS.md](docs/DECISIONS.md), and [docs/BACKLOG.md](docs/BACKLOG.md) for design details.
+
+## V2 Contract
+
+- **Execution:** Requires `input.prompt_graph` in ComfyUI API format (legacy V1 `workflow` templates and UI-canvas graphs are rejected).
+- **Media:** Accepts `images` (list), `video`, `audio`, and optional `media_targets` (`{"images": ["<id>:<widget>"], "video": [...], "audio": [...]}`). Unfed `LoadImage`/`LoadVideo`/`LoadAudio` nodes are pruned automatically.
+- **Introspection:**
+  - `action: "health"` / `GET /health` → returns `api_version: 2`, `capabilities`, and active `profiles`.
+  - `action: "object_info"` / `GET /object_info` (or `GET /object_info/{node_class}`) → proxies ComfyUI `/object_info`.
+- **Model Profiles:** Controlled via `MODEL_PROFILES` (default `core,mmh3`), reading `manifests/<profile>.txt`.
+
+## Deploy as a RunPod Pod
+
+1. **Image:** `ghcr.io/marcoscmonteiro/runpod-forgehub:pod` (or `:latest`).
+2. **Ports:** Expose HTTP **`8188`** (ComfyUI Web UI) and **`8000`** (ForgeHub / RunPod-compatible V2 API).
+3. **Storage:** Attach a Network Volume at `/workspace` (recommended ≥160GB) and Container Disk ≥30GB.
+4. **Environment variables:**
+   - `POD_API_KEY` (recommended): Bearer token for `/run`, `/runsync`, `/status/{id}`, `/cancel/{id}`, `/object_info`.
+   - `MODEL_PROFILES` (default `core,mmh3`): comma-separated profiles from `manifests/`.
+   - `VOLUME_AUTOPOPULATE` (`true` by default; set `false` once volume is populated).
+
+## Deploy as RunPod Serverless
+
+Import `marcoscmonteiro/runpod-forgehub` (`main`, `Dockerfile`) or use `ghcr.io/marcoscmonteiro/runpod-forgehub:latest` with a Network Volume attached at `/runpod-volume` and `MODEL_PROFILES=core,mmh3`.
+
+## Updating Models via CPU Pod
+
+```bash
+bash /workspace/update-models.sh --dry-run
+bash /workspace/update-models.sh --profiles core,mmh3
+```
+
+## Automated Builds (GitHub Actions)
+
+`.github/workflows/docker-publish.yml` runs `pytest tests/test_handler_v2.py -v` and publishes `ghcr.io/marcoscmonteiro/runpod-forgehub` (`latest`, `pod`, `sha-*`, and `v*` tags). Manual `workflow_dispatch` supports custom `model_profiles` and `extra_tag` inputs.
+
+## Local Tests
+
+```bash
+pytest tests/test_handler_v2.py -v
+```

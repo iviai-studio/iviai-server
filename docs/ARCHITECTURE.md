@@ -1,0 +1,35 @@
+# Architecture
+
+`runpod-forgehub` is a V2-only, multi-model ComfyUI dual-mode worker (RunPod **Serverless** + **Pod**) designed to execute pre-resolved API-format `prompt_graph` payloads submitted by ForgeHub.
+
+## System Flow
+
+```mermaid
+flowchart TD
+    FH["ForgeHub Backend"] -->|"POST /run or /runsync (V2 prompt_graph + media_targets)"| MODE{"RUN_MODE"}
+    MODE -->|"Serverless"| H["handler.py (runpod.serverless)"]
+    MODE -->|"Pod (port 8000)"| PS["pod_server.py (aiohttp)"]
+    PS -->|"executes"| H
+    H -->|"upload media + /prompt + /history"| COMFY["ComfyUI (8188)"]
+    H -->|"action: object_info / GET /object_info"| COMFY
+    COMFY -->|"extra_model_paths.yaml"| VOL["Network Volume (/runpod-volume or /workspace)"]
+    VOL -->|"MODEL_PROFILES (manifests/*.txt)"| POP["populate-volume.sh / update-models.sh"]
+    H -->|">10MB outputs"| OFFLOAD["S3 or Pod /files/{job_id}/{filename}"]
+```
+
+## V2 Job Contract
+
+- **Execution (`handler.py`):**
+  - Requires `input.prompt_graph` as a non-empty ComfyUI API-format dict.
+  - Rejects legacy V1 `workflow` templates and UI-canvas graphs (`nodes` list without `class_type`).
+  - Uploads `images` (list), `video`, and `audio` to ComfyUI and patches them via `media_targets` (`{"images": ["<node_id>:<widget>"], "video": [...], "audio": [...]}`) or sequential loader fallback.
+  - Prunes unfed `LoadImage`, `LoadVideo`, and `LoadAudio` nodes (cascading emptied consumers) and expands `%date:...%` tokens.
+  - Applies optional `input.params` (`{"<node_id>:<widget>": value}`) overrides.
+- **Introspection:**
+  - `action: "health"` / `GET /health`: returns `api_version: 2`, `capabilities: ["v2_only", "media_targets", "object_info"]`, `profiles`, ComfyUI boot state, and volume status.
+  - `action: "object_info"` / `GET /object_info` (or `GET /object_info/{node_class}`): proxies ComfyUI `/object_info` for dynamic model and widget discovery.
+
+## Dual-Mode Entrypoint
+
+- `serverless-entrypoint.sh` auto-detects **Serverless** (`RUNPOD_ENDPOINT_ID` set) vs **Pod** (`RUNPOD_POD_ID` set without `RUNPOD_ENDPOINT_ID`), or honors explicit `RUN_MODE=pod|serverless`.
+- In **Pod** mode, ComfyUI runs from `/opt/comfyui-baked` on local container disk (avoiding FUSE import hangs) while reading models from `/workspace/models`, exposing ComfyUI UI on port `8188` and the RunPod-compatible V2 API on port `8000`.

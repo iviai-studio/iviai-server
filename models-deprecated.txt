@@ -1,0 +1,3 @@
+# Deprecated models GC allowlist for runpod-forgehub.
+# Format (tab-separated): <models subdir>	<filename>
+# Files listed here are removed BEFORE downloading new models in populate-volume.sh and update-models.sh.
