@@ -15,7 +15,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/BUSINESS.md](docs/BUSINE
 
 ## Deploy as a RunPod Pod
 
-1. **Image:** `ghcr.io/marcoscmonteiro/runpod-forgehub:pod` (or `:latest`).
+1. **Image:** `marcoscmonteiro/runpod-forgehub:pod` (Docker Hub) or `ghcr.io/marcoscmonteiro/runpod-forgehub:pod` (or `:latest`).
 2. **Ports:** Expose HTTP **`8188`** (ComfyUI Web UI) and **`8000`** (ForgeHub / RunPod-compatible V2 API).
 3. **Storage:** Attach a Network Volume at `/workspace` (recommended ≥160GB) and Container Disk ≥30GB.
 4. **Environment variables:**
@@ -25,7 +25,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/BUSINESS.md](docs/BUSINE
 
 ## Deploy as RunPod Serverless
 
-Import `marcoscmonteiro/runpod-forgehub` (`main`, `Dockerfile`) or use `ghcr.io/marcoscmonteiro/runpod-forgehub:latest` with a Network Volume attached at `/runpod-volume` and `MODEL_PROFILES=core,mmh3`.
+Import `marcoscmonteiro/runpod-forgehub` (`main`, `Dockerfile`) or use `marcoscmonteiro/runpod-forgehub:latest` / `ghcr.io/marcoscmonteiro/runpod-forgehub:latest` with a Network Volume attached at `/runpod-volume` and `MODEL_PROFILES=core,mmh3`.
 
 ## Updating Models via CPU Pod
 
@@ -36,7 +36,7 @@ bash /workspace/update-models.sh --profiles core,mmh3
 
 ## Automated Builds (GitHub Actions)
 
-`.github/workflows/docker-publish.yml` runs `pytest tests/test_handler_v2.py -v` and publishes `ghcr.io/marcoscmonteiro/runpod-forgehub` (`latest`, `pod`, `sha-*`, and `v*` tags). Manual `workflow_dispatch` supports custom `model_profiles` and `extra_tag` inputs.
+`.github/workflows/docker-publish.yml` runs `pytest tests/test_handler_v2.py -v` and publishes to both Docker Hub (`marcoscmonteiro/runpod-forgehub`) and GHCR (`ghcr.io/marcoscmonteiro/runpod-forgehub`) with `latest`, `pod`, `sha-*`, and `v*` tags. Manual `workflow_dispatch` supports custom `model_profiles` and `extra_tag` inputs.
 
 ## Local Tests
 

@@ -51,3 +51,10 @@
   2. Parse ComfyUI `/prompt` JSON `node_errors` (`_format_prompt_error`) into concise human-readable errors.
   3. Write atomic preparation telemetry (`PREP_STATUS` JSON) from `populate-volume.sh` and `serverless-entrypoint.sh`, return exit code `1` on failed downloads, raise `TimeoutError` in `_wait_prep()` on timeout, and expose `prep` in `health_payload()`.
 - **Consequences:** Unprepared workers fail fast with actionable node/model diagnostics and expose download failures via `/health`, without adding on-demand model downloads or model-specific logic.
+
+## ADR-008: Dual-Registry Image Publishing (Docker Hub + GHCR)
+- **Date:** 2026-12-13
+- **Status:** Accepted
+- **Context:** RunPod templates and public consumers often expect images on Docker Hub, while existing references and build caching already use GHCR (`ghcr.io/marcoscmonteiro/runpod-forgehub`). Switching exclusively to Docker Hub would break existing GHCR references and expose a `:buildcache` tag publicly on Docker Hub.
+- **Decision:** Update `.github/workflows/docker-publish.yml` to authenticate to both GHCR (`GITHUB_TOKEN`) and Docker Hub (`vars.DOCKERHUB_USERNAME` with fallback `marcoscmonteiro` + `secrets.DOCKERHUB_TOKEN`), pass both image repositories to `docker/metadata-action`, and keep `cache-from`/`cache-to` on GHCR.
+- **Consequences:** A single `docker/build-push-action` run publishes identical tags to both registries without duplicating builds or polluting Docker Hub with `:buildcache`. Repository public visibility on Docker Hub must be ensured in Docker Hub settings.
