@@ -32,8 +32,9 @@ export PATH="${COMFYUI_DIR}/.venv-${VENV_SUFFIX:-cu130}/bin:$PATH"
 
 echo "entrypoint: mode=${MODE} vol_root=${VOL_ROOT} comfy_dir=${COMFYUI_DIR} profiles=${MODEL_PROFILES:-core,mmh3}"
 
-PREP_DONE="${PREP_DONE:-/tmp/comfy-prep.done}"
-rm -f "$PREP_DONE"
+export PREP_DONE="${PREP_DONE:-/tmp/comfy-prep.done}"
+export PREP_STATUS="${PREP_STATUS:-/tmp/comfy-prep.status.json}"
+rm -f "$PREP_DONE" "$PREP_STATUS"
 
 (
     set -e
@@ -77,6 +78,8 @@ YAML
 
     if [ "${VOLUME_AUTOPOPULATE:-true}" = "true" ]; then
         /opt/serverless/populate-volume.sh || echo "entrypoint: volume populate failed — jobs may error on missing models" >&2
+    else
+        printf '{"status":"disabled","vol_root":"%s","error":null}\n' "$VOL_ROOT" > "$PREP_STATUS" 2>/dev/null || true
     fi
 
     if [ -d "$VOL_ROOT" ]; then

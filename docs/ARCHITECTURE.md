@@ -22,12 +22,13 @@ flowchart TD
 - **Execution (`handler.py`):**
   - Requires `input.prompt_graph` as a non-empty ComfyUI API-format dict.
   - Rejects legacy V1 `workflow` templates and UI-canvas graphs (`nodes` list without `class_type`).
+  - Runs preflight validation against `/object_info` (`_preflight_validate`): rejects missing custom nodes before media upload, and rejects missing `COMBO`-listed models/assets after parameter overrides (attaching `PREP_STATUS` failure details when available).
   - Uploads `images` (list), `video`, and `audio` to ComfyUI and patches them via `media_targets` (`{"images": ["<node_id>:<widget>"], "video": [...], "audio": [...]}`) or sequential loader fallback.
   - Substitutes generic `{{media:images[i]}}`, `{{media:video}}`, and `{{media:audio}}` placeholders inside any string/JSON widget (e.g. `LTXDirector.timeline_data`).
   - Prunes unfed `LoadImage`, `LoadVideo`, and `LoadAudio` nodes (cascading emptied consumers) and expands `%date:...%` tokens.
   - Applies optional `input.params` (`{"<node_id>:<widget>": value}`) overrides.
 - **Introspection:**
-  - `action: "health"` / `GET /health`: returns `api_version: 2`, `capabilities: ["v2_only", "media_targets", "object_info"]`, `profiles`, ComfyUI boot state, and volume status.
+  - `action: "health"` / `GET /health`: returns `api_version: 2`, `capabilities: ["v2_only", "media_targets", "object_info"]`, `profiles`, ComfyUI boot state, volume status, and `prep` (`PREP_STATUS` download summary).
   - `action: "object_info"` / `GET /object_info` (or `GET /object_info/{node_class}`): proxies ComfyUI `/object_info` for dynamic model and widget discovery.
 
 ## Dual-Mode Entrypoint

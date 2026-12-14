@@ -8,6 +8,11 @@ All notable changes to `runpod-forgehub` are documented in this file.
 - Generic `{{media:images[i]}}`, `{{media:video}}`, and `{{media:audio}}` placeholder substitution in `handler.py` (`_patch_v2`) for JSON/string widgets.
 - Added `ComfyUI-MiniMaxH3-Director-Enhanced` custom node to `Dockerfile`.
 - Unit test coverage for media placeholder substitution in `tests/test_handler_v2.py`.
+- Preflight validation in `handler.py` (`_preflight_validate`) checking `/object_info` for missing custom nodes (before media upload) and missing `COMBO`-listed models/assets (with a single cache refresh fallback), plus readable ComfyUI `/prompt` `node_errors` formatting (`_format_prompt_error`).
+- Explicit volume preparation status tracking (`PREP_STATUS`, default `/tmp/comfy-prep.status.json`) in `populate-volume.sh` and `serverless-entrypoint.sh`, surfaced via `health_payload()` (`prep` field) and referenced in missing-model preflight errors.
+
+### Fixed
+- `_wait_prep()` in `handler.py` now raises `TimeoutError` if `PREP_DONE` is not created within `PREP_TIMEOUT_S`, and `populate-volume.sh` exits non-zero when any manifest download fails instead of silently continuing.
 
 ## [0.1.0] - 2026-12-13
 

@@ -7,6 +7,7 @@
 #   MODEL_PROFILES  comma-separated profile names       (default core,mmh3)
 #   MANIFESTS_DIR   directory with <profile>.txt files  (default: ./manifests)
 #   MANIFEST        optional single manifest file override
+#   PREP_STATUS     JSON status file path               (default /tmp/comfy-prep.status.json)
 #   HF_TOKEN        optional Hugging Face token for gated repos
 set -uo pipefail
 
@@ -15,10 +16,46 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MANIFESTS_DIR="${MANIFESTS_DIR:-$SCRIPT_DIR/manifests}"
 MODEL_PROFILES="${MODEL_PROFILES:-core,mmh3}"
 MANIFEST="${MANIFEST:-}"
+PREP_STATUS="${PREP_STATUS:-/tmp/comfy-prep.status.json}"
 M="$VOL_ROOT/models"
+
+write_prep_status() {
+    local status="$1"
+    local err_msg="${2:-}"
+    local total_n="${3:-0}"
+    local ok_n="${4:-0}"
+    local skip_n="${5:-0}"
+    local fail_n="${6:-0}"
+    local failed_list="${7:-}"
+    if command -v python3 >/dev/null 2>&1; then
+        python3 - "$PREP_STATUS" "$status" "$VOL_ROOT" "$MODEL_PROFILES" "$total_n" "$ok_n" "$skip_n" "$fail_n" "$err_msg" "$failed_list" << 'PY' || true
+import json, sys, time
+path, status, vol_root, profiles, total_n, ok_n, skip_n, fail_n, err_msg, failed_raw = sys.argv[1:11]
+failed_models = [x for x in failed_raw.split("\n") if x.strip()]
+payload = {
+    "status": status,
+    "vol_root": vol_root,
+    "profiles": [p.strip() for p in profiles.split(",") if p.strip()],
+    "total": int(total_n),
+    "downloaded": int(ok_n),
+    "skipped": int(skip_n),
+    "failed": int(fail_n),
+    "failed_models": failed_models,
+    "error": err_msg or None,
+    "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+}
+tmp = path + ".tmp"
+with open(tmp, "w", encoding="utf-8") as f:
+    json.dump(payload, f)
+import os
+os.replace(tmp, path)
+PY
+    fi
+}
 
 if [ ! -d "$VOL_ROOT" ]; then
     echo "populate: $VOL_ROOT not mounted — nothing to do"
+    write_prep_status "skipped" "$VOL_ROOT not mounted"
     exit 0
 fi
 
@@ -31,6 +68,7 @@ trap cleanup_tmp EXIT
 if [ -n "$MANIFEST" ]; then
     if [ ! -f "$MANIFEST" ]; then
         echo "populate: manifest not found at $MANIFEST" >&2
+        write_prep_status "error" "manifest not found at $MANIFEST"
         exit 1
     fi
     ACTIVE_MANIFEST="$MANIFEST"
@@ -71,6 +109,10 @@ fi
 echo "populate: profiles=${MODEL_PROFILES} free space on $VOL_ROOT: $(df -h "$VOL_ROOT" | awk 'NR==2{print $4" of "$2}')"
 total=$(grep -vc '^\s*\(#\|$\)' "$ACTIVE_MANIFEST" || true)
 done_n=0
+ok_n=0
+skip_n=0
+fail_n=0
+failed_list=""
 mkdir -p "$M"
 
 while IFS=$'\t' read -r sub name url; do
@@ -79,6 +121,7 @@ while IFS=$'\t' read -r sub name url; do
     dest="$M/$sub/$name"
     if [ -f "$dest" ]; then
         echo "populate: [$done_n/$total] skip $name (present)"
+        skip_n=$((skip_n + 1))
         continue
     fi
     echo "populate: [$done_n/$total] downloading $name -> models/$sub/"
@@ -113,6 +156,20 @@ while IFS=$'\t' read -r sub name url; do
             echo "populate: FAILED $name (kept .tmp for resume) — free space: $(df -h "$M" | awk 'NR==2{print $4}')" >&2
         fi
     fi
+    if [ "$ok" = 1 ]; then
+        ok_n=$((ok_n + 1))
+    else
+        fail_n=$((fail_n + 1))
+        failed_list="${failed_list}${sub}/${name}"$'\n'
+    fi
 done < "$ACTIVE_MANIFEST"
 
+if [ "$fail_n" -gt 0 ]; then
+    err_msg="Failed to download ${fail_n} model(s) onto ${VOL_ROOT}"
+    write_prep_status "partial" "$err_msg" "$total" "$ok_n" "$skip_n" "$fail_n" "$failed_list"
+    echo "populate: completed with $fail_n failure(s) — $M" >&2
+    exit 1
+fi
+
+write_prep_status "ok" "" "$total" "$ok_n" "$skip_n" "0" ""
 echo "populate: done — $M"

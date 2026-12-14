@@ -131,7 +131,14 @@ def test_handler_end_to_end_mocked():
     async def fake_wait(_prompt):
         return fake_history
 
+    async def fake_object_info(force_refresh: bool = False):
+        return {
+            "CLIPTextEncode": {"input": {"required": {"text": ["STRING", {}]}}},
+            "SaveImage": {"input": {"required": {"images": ["IMAGE"]}}},
+        }
+
     with patch.object(worker, "_ensure_comfy", side_effect=fake_ensure), \
+         patch.object(worker, "_get_cached_object_info", side_effect=fake_object_info), \
          patch.object(worker, "_queue_and_wait", side_effect=fake_wait), \
          patch.object(worker, "_http", return_value=b"PNGDATA"):
         res = asyncio.run(worker.handler({
@@ -207,3 +214,83 @@ def test_patch_v2_media_placeholders_in_json_widget():
     assert parsed["segments"][1]["imageFile"] == "up_dir_1.png"
     assert parsed["video"] == "up_dir.mp4"
     assert parsed["audio"] == "up_dir.wav"
+
+
+def test_preflight_rejects_missing_custom_node_before_media_upload():
+    graph = {
+        "1": {"class_type": "LoadImage", "inputs": {"image": "a.png"}},
+        "2": {"class_type": "LTXDirector", "inputs": {"timeline_data": "{}"}},
+    }
+
+    async def fake_ensure():
+        return None
+
+    async def fake_object_info(force_refresh: bool = False):
+        return {"LoadImage": {"input": {"required": {"image": [["a.png"], {}]}}}}
+
+    with patch.object(worker, "_ensure_comfy", side_effect=fake_ensure), \
+         patch.object(worker, "_get_cached_object_info", side_effect=fake_object_info), \
+         patch.object(worker, "_patch_v2") as mock_patch:
+        with pytest.raises(ValueError, match="missing custom node.*LTXDirector"):
+            asyncio.run(worker.handler({
+                "id": "missing-node",
+                "input": {"prompt_graph": graph, "images": ["AAAA"]},
+            }))
+        mock_patch.assert_not_called()
+
+
+def test_preflight_rejects_missing_model_with_prep_status(tmp_path: Path):
+    status_file = tmp_path / "prep.status.json"
+    status_file.write_text(json.dumps({
+        "status": "partial",
+        "failed": 1,
+        "failed_models": ["diffusion_models/ltx-2.5.safetensors"],
+        "error": "Failed to download 1 model(s)",
+    }), encoding="utf-8")
+
+    graph = {
+        "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "ltx-2.5.safetensors"}},
+    }
+
+    async def fake_ensure():
+        return None
+
+    async def fake_object_info(force_refresh: bool = False):
+        return {
+            "UNETLoader": {"input": {"required": {"unet_name": [["PRISM_DMAD_PDMD_int8.safetensors"], {}]}}},
+        }
+
+    with patch.object(worker, "PREP_STATUS", str(status_file)), \
+         patch.object(worker, "_ensure_comfy", side_effect=fake_ensure), \
+         patch.object(worker, "_get_cached_object_info", side_effect=fake_object_info):
+        with pytest.raises(ValueError, match="ltx-2.5.safetensors.*failed downloads: diffusion_models/ltx-2.5.safetensors"):
+            asyncio.run(worker.handler({"id": "missing-model", "input": {"prompt_graph": graph}}))
+
+        hp = worker.health_payload()
+        assert hp["prep"]["status"] == "partial"
+        assert hp["prep"]["failed_models"] == ["diffusion_models/ltx-2.5.safetensors"]
+
+
+def test_wait_prep_raises_on_timeout(tmp_path: Path):
+    missing_done = tmp_path / "never-created.done"
+    with patch.object(worker, "PREP_DONE", str(missing_done)), \
+         patch.object(worker, "PREP_TIMEOUT_S", 0):
+        with pytest.raises(TimeoutError, match="populate-volume.sh"):
+            worker._wait_prep()
+
+
+def test_format_prompt_error_parses_node_errors():
+    body = json.dumps({
+        "error": {"type": "prompt_outputs_failed_validation", "message": "Prompt outputs failed validation"},
+        "node_errors": {
+            "12": {
+                "class_type": "UNETLoader",
+                "errors": [{"message": "Value not in list", "details": "unet_name: 'foo.safetensors' not in []"}],
+            }
+        },
+    })
+    summary = worker._format_prompt_error(body)
+    assert summary is not None
+    assert "Prompt outputs failed validation" in summary
+    assert "UNETLoader (#12)" in summary
+    assert "foo.safetensors" in summary

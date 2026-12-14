@@ -41,3 +41,13 @@
 - **Context:** Multi-scene Director nodes (such as `LTXDirector`) and future composite nodes reference uploaded media filenames inside JSON string widgets (`timeline_data`) rather than dedicated `LoadImage`/`LoadVideo`/`LoadAudio` nodes.
 - **Decision:** Support `{{media:images[i]}}`, `{{media:video}}`, and `{{media:audio}}` placeholder substitution across all string inputs in `_patch_v2()`, and include `ComfyUI-MiniMaxH3-Director-Enhanced` in the image.
 - **Consequences:** ForgeHub can compile complex multi-scene timelines referencing uploaded media without adding model-specific logic to `handler.py`.
+
+## ADR-007: Preflight Node/Model Validation and Explicit Volume Prep Status
+- **Date:** 2026-12-13
+- **Status:** Accepted
+- **Context:** When a V2 job targeted a worker missing required custom nodes or models (including when `populate-volume.sh` failed or was still running), failures were either obscured by raw ComfyUI HTTP 400 dumps after wasted media uploads, or silently bypassed by `_wait_prep()` timeouts and `populate-volume.sh` returning exit code `0`.
+- **Decision:**
+  1. Validate `prompt_graph` against cached ComfyUI `/object_info` in `handler.py` (`_preflight_validate`): fail fast on missing `class_type` nodes **before** uploading media, and validate `COMBO`-listed model/asset inputs after `_apply_node_params` (refreshing `/object_info` once on mismatch).
+  2. Parse ComfyUI `/prompt` JSON `node_errors` (`_format_prompt_error`) into concise human-readable errors.
+  3. Write atomic preparation telemetry (`PREP_STATUS` JSON) from `populate-volume.sh` and `serverless-entrypoint.sh`, return exit code `1` on failed downloads, raise `TimeoutError` in `_wait_prep()` on timeout, and expose `prep` in `health_payload()`.
+- **Consequences:** Unprepared workers fail fast with actionable node/model diagnostics and expose download failures via `/health`, without adding on-demand model downloads or model-specific logic.

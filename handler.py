@@ -40,10 +40,12 @@ INLINE_BUDGET = int(os.environ.get("OUTPUT_INLINE_BUDGET_MB", "15")) * 1024 * 10
 S3_PREFIX = os.environ.get("S3_OUTPUT_PREFIX", "outputs")
 
 PREP_DONE = os.environ.get("PREP_DONE", "/tmp/comfy-prep.done")
+PREP_STATUS = os.environ.get("PREP_STATUS", "/tmp/comfy-prep.status.json")
 PREP_TIMEOUT_S = int(os.environ.get("COMFY_PREP_TIMEOUT_S", "900"))
 
 _BOOT_DONE = threading.Event()
 _BOOT_ERR: Exception | None = None
+_OBJECT_INFO_CACHE: dict[str, Any] | None = None
 
 
 def active_profiles() -> list[str]:
@@ -98,6 +100,21 @@ def _wait_prep() -> None:
     deadline = time.time() + PREP_TIMEOUT_S
     while not os.path.exists(PREP_DONE) and time.time() < deadline:
         time.sleep(2)
+    if not os.path.exists(PREP_DONE):
+        raise TimeoutError(
+            f"Volume preparation (populate-volume.sh) did not finish within {PREP_TIMEOUT_S}s"
+        )
+
+
+def _read_prep_status() -> dict[str, Any] | None:
+    try:
+        if not os.path.exists(PREP_STATUS):
+            return None
+        with open(PREP_STATUS, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else None
+    except Exception:
+        return None
 
 
 def _boot_in_bg() -> None:
@@ -336,11 +353,54 @@ def _interrupt_prompt(prompt_id: str) -> None:
             print(f"[handler] {path} failed during cancel: {exc}", flush=True)
 
 
+def _format_prompt_error(body: str) -> str | None:
+    """Extract a readable summary from ComfyUI /prompt HTTP 400 JSON errors."""
+    try:
+        data = json.loads(body)
+    except Exception:
+        return None
+    if not isinstance(data, dict):
+        return None
+    parts: list[str] = []
+    err = data.get("error")
+    if isinstance(err, dict):
+        msg = err.get("message") or err.get("type") or ""
+        details = err.get("details") or ""
+        if msg:
+            parts.append(f"{msg} ({details})" if details else str(msg))
+    elif isinstance(err, str) and err:
+        parts.append(err)
+    node_errors = data.get("node_errors")
+    if isinstance(node_errors, dict):
+        for nid, nerr in node_errors.items():
+            if not isinstance(nerr, dict):
+                continue
+            ct = nerr.get("class_type") or "Node"
+            msgs = []
+            for item in nerr.get("errors") or []:
+                if isinstance(item, dict):
+                    m = item.get("message") or item.get("type") or ""
+                    d = item.get("details") or ""
+                    msgs.append(f"{m}: {d}" if d else str(m))
+            if msgs:
+                parts.append(f"{ct} (#{nid}): {'; '.join(msgs)}")
+    return " | ".join(parts) if parts else None
+
+
 async def _queue_and_wait(prompt: dict[str, Any]) -> dict[str, Any]:
     client_id = uuid.uuid4().hex
-    resp = json.loads(await asyncio.to_thread(
-        _http, "/prompt", {"prompt": prompt, "client_id": client_id}, 60,
-    ))
+    try:
+        resp = json.loads(await asyncio.to_thread(
+            _http, "/prompt", {"prompt": prompt, "client_id": client_id}, 60,
+        ))
+    except RuntimeError as exc:
+        msg = str(exc)
+        if "-> HTTP " in msg and ": " in msg:
+            _, _, body = msg.partition(": ")
+            formatted = _format_prompt_error(body)
+            if formatted:
+                raise RuntimeError(f"ComfyUI rejected prompt: {formatted}") from exc
+        raise
     prompt_id = resp["prompt_id"]
     deadline = time.time() + JOB_TIMEOUT_S
     try:
@@ -508,6 +568,7 @@ def health_payload() -> dict[str, Any]:
         "volume_root": VOL_ROOT,
         "volume_mounted": os.path.isdir(VOL_ROOT),
         "s3_env_configured": bool(_s3_env_cfg()),
+        "prep": _read_prep_status(),
     }
 
 
@@ -516,6 +577,96 @@ async def get_object_info(node_class: str | None = None) -> dict[str, Any]:
     path = f"/object_info/{urllib.parse.quote(node_class, safe='')}" if node_class else "/object_info"
     raw = await asyncio.to_thread(_http, path, None, 60)
     return json.loads(raw)
+
+
+async def _get_cached_object_info(force_refresh: bool = False) -> dict[str, Any]:
+    global _OBJECT_INFO_CACHE
+    if force_refresh or _OBJECT_INFO_CACHE is None:
+        info = await get_object_info()
+        if isinstance(info, dict):
+            _OBJECT_INFO_CACHE = info
+        return info if isinstance(info, dict) else {}
+    return _OBJECT_INFO_CACHE
+
+
+def _extract_combo_choices(spec: Any) -> list[str] | None:
+    if not isinstance(spec, list) or not spec:
+        return None
+    if isinstance(spec[0], list):
+        return [str(x) for x in spec[0]]
+    if spec[0] == "COMBO" and len(spec) > 1 and isinstance(spec[1], dict):
+        opts = spec[1].get("options")
+        if isinstance(opts, list):
+            return [str(x) for x in opts]
+    return None
+
+
+def _preflight_validate(
+    prompt: dict[str, Any],
+    object_info: dict[str, Any],
+    prep_status: dict[str, Any] | None = None,
+    *,
+    check_models: bool = True,
+) -> None:
+    """Validate that all custom nodes and COMBO-listed models exist in ComfyUI."""
+    if not isinstance(object_info, dict) or not object_info:
+        return
+
+    missing_nodes: list[str] = []
+    for nid, node in prompt.items():
+        if not isinstance(node, dict):
+            continue
+        ct = node.get("class_type")
+        if not ct or ct not in object_info:
+            label = f"{ct or '<missing>'} (#{nid})"
+            if label not in missing_nodes:
+                missing_nodes.append(label)
+
+    if missing_nodes:
+        raise ValueError(
+            f"Worker is not ready — missing custom node(s) in ComfyUI: {', '.join(missing_nodes)}"
+        )
+
+    if not check_models:
+        return
+
+    missing_models: list[str] = []
+    for nid, node in prompt.items():
+        if not isinstance(node, dict):
+            continue
+        ct = str(node.get("class_type") or "")
+        inputs = node.get("inputs")
+        if not isinstance(inputs, dict):
+            continue
+        spec_entry = object_info.get(ct) or {}
+        input_spec = spec_entry.get("input") or {}
+        widget_specs: dict[str, Any] = {}
+        for section in ("required", "optional"):
+            sec_dict = input_spec.get(section)
+            if isinstance(sec_dict, dict):
+                widget_specs.update(sec_dict)
+
+        is_media_loader = any(tag in ct for tag in ("LoadImage", "LoadVideo", "LoadAudio"))
+        for widget, val in inputs.items():
+            if not isinstance(val, str) or val == "" or "{{media:" in val:
+                continue
+            if is_media_loader and widget in (
+                "image", "video", "audio", "file", "LoadImageMiniState", "LoadImagePixState",
+            ):
+                continue
+            choices = _extract_combo_choices(widget_specs.get(widget))
+            if choices is not None and val not in choices:
+                missing_models.append(f"{ct} (#{nid}).{widget}='{val}'")
+
+    if missing_models:
+        msg = f"Worker is not ready — missing model(s) or asset(s): {'; '.join(missing_models)}"
+        if isinstance(prep_status, dict):
+            failed_models = prep_status.get("failed_models") or []
+            if failed_models:
+                msg += f" | volume prep ({prep_status.get('status')}): failed downloads: {', '.join(failed_models)}"
+            elif prep_status.get("error"):
+                msg += f" | volume prep ({prep_status.get('status')}): {prep_status['error']}"
+        raise ValueError(msg)
 
 
 def _validate_v2_prompt_graph(inputs: dict[str, Any]) -> dict[str, Any]:
@@ -541,9 +692,17 @@ async def handler(job: dict[str, Any]) -> dict[str, Any]:
 
     raw_graph = _validate_v2_prompt_graph(inputs)
     await _ensure_comfy()
+    object_info = await _get_cached_object_info()
+    _preflight_validate(raw_graph, object_info, check_models=False)
     _prune_volume_outputs()
     prompt = await asyncio.to_thread(_patch_v2, raw_graph, inputs)
     prompt = _apply_node_params(prompt, inputs.get("params"))
+    try:
+        _preflight_validate(prompt, object_info, prep_status=_read_prep_status(), check_models=True)
+    except ValueError:
+        # Refresh /object_info once in case models finished landing on disk after boot.
+        object_info = await _get_cached_object_info(force_refresh=True)
+        _preflight_validate(prompt, object_info, prep_status=_read_prep_status(), check_models=True)
     print(f"[handler] queuing V2 prompt ({len(prompt)} nodes)", flush=True)
     started = time.time()
     history = await _queue_and_wait(prompt)
