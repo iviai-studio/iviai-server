@@ -17,6 +17,7 @@ All notable changes to `runpod-forgehub` are documented in this file.
 
 ### Fixed
 - `_wait_prep()` in `handler.py` now raises `TimeoutError` if `PREP_DONE` is not created within `PREP_TIMEOUT_S`, and `populate-volume.sh` exits non-zero when any manifest download fails instead of silently continuing.
+- `_preflight_validate()` in `handler.py` now restricts missing-model checks to model/asset COMBO widgets (`_is_model_asset_combo`), preventing false positives on dynamic/config COMBO widgets such as `ComfyUI-PerfectVideoResolution.resolution='864x1184'`.
 
 ## [0.1.0] - 2026-12-13
 

@@ -589,6 +589,19 @@ async def _get_cached_object_info(force_refresh: bool = False) -> dict[str, Any]
     return _OBJECT_INFO_CACHE
 
 
+_MODEL_ASSET_EXTS = (
+    ".safetensors", ".sft", ".ckpt", ".pt", ".pth", ".bin",
+    ".gguf", ".onnx", ".engine", ".trt", ".pkl",
+)
+_MODEL_WIDGET_NAMES = frozenset({
+    "ckpt_name", "unet_name", "vae_name", "lora_name", "clip_name",
+    "clip_name1", "clip_name2", "clip_name3", "clip_name4",
+    "control_net_name", "style_model_name", "gligen_name", "upscale_model",
+    "model_name", "bbox_detector", "segm_detector", "sam_model",
+    "ipadapter_file", "clip_vision_name", "audio_vae_name",
+})
+
+
 def _extract_combo_choices(spec: Any) -> list[str] | None:
     if not isinstance(spec, list) or not spec:
         return None
@@ -599,6 +612,14 @@ def _extract_combo_choices(spec: Any) -> list[str] | None:
         if isinstance(opts, list):
             return [str(x) for x in opts]
     return None
+
+
+def _is_model_asset_combo(widget: str, val: str, choices: list[str]) -> bool:
+    if widget in _MODEL_WIDGET_NAMES:
+        return True
+    if val.lower().endswith(_MODEL_ASSET_EXTS):
+        return True
+    return any(c.lower().endswith(_MODEL_ASSET_EXTS) for c in choices)
 
 
 def _preflight_validate(
@@ -655,7 +676,7 @@ def _preflight_validate(
             ):
                 continue
             choices = _extract_combo_choices(widget_specs.get(widget))
-            if choices is not None and val not in choices:
+            if choices is not None and _is_model_asset_combo(widget, val, choices) and val not in choices:
                 missing_models.append(f"{ct} (#{nid}).{widget}='{val}'")
 
     if missing_models:

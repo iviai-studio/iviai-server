@@ -294,3 +294,41 @@ def test_format_prompt_error_parses_node_errors():
     assert "Prompt outputs failed validation" in summary
     assert "UNETLoader (#12)" in summary
     assert "foo.safetensors" in summary
+
+
+def test_preflight_ignores_non_model_dynamic_combo_widgets():
+    prompt = {
+        "205": {
+            "class_type": "ComfyUI-PerfectVideoResolution",
+            "inputs": {
+                "model": "MiniMax H3",
+                "aspect_ratio": "16:9",
+                "resolution": "864x1184",
+                "use_image_aspect": False,
+            },
+        },
+        "10": {
+            "class_type": "UNETLoader",
+            "inputs": {"unet_name": "PRISM_DMAD_PDMD_int8.safetensors"},
+        },
+    }
+    object_info = {
+        "ComfyUI-PerfectVideoResolution": {
+            "input": {
+                "required": {
+                    "model": [["MiniMax H3", "LTX"], {}],
+                    "aspect_ratio": [["16:9", "3:4"], {}],
+                    "resolution": [["Native — 1344×768", "Fast Draft — 672×384"], {}],
+                }
+            }
+        },
+        "UNETLoader": {
+            "input": {
+                "required": {
+                    "unet_name": [["PRISM_DMAD_PDMD_int8.safetensors"], {}],
+                }
+            }
+        },
+    }
+    # Should not raise for dynamic WxH resolution values on non-model COMBO widgets.
+    worker._preflight_validate(prompt, object_info, check_models=True)
