@@ -27,6 +27,8 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/BUSINESS.md](docs/BUSINE
 
 Import `marcoscmonteiro/runpod-forgehub` (`main`, `Dockerfile`) or use `marcoscmonteiro/runpod-forgehub:latest` / `ghcr.io/marcoscmonteiro/runpod-forgehub:latest` with a Network Volume attached at `/runpod-volume` and `MODEL_PROFILES=core,mmh3`.
 
+> **Note (CUDA versions):** `.runpod/hub.json` and `.runpod/tests.json` list `allowedCudaVersions` (`13.0`–`13.4`) for RunPod Hub deployments. When deploying via a RunPod Template or Endpoint configuration, RunPod's template/endpoint CUDA version settings take precedence over these repository files.
+
 ## Updating Models via CPU Pod
 
 ```bash

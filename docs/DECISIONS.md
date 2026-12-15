@@ -58,3 +58,17 @@
 - **Context:** RunPod templates and public consumers often expect images on Docker Hub, while existing references and build caching already use GHCR (`ghcr.io/marcoscmonteiro/runpod-forgehub`). Switching exclusively to Docker Hub would break existing GHCR references and expose a `:buildcache` tag publicly on Docker Hub.
 - **Decision:** Update `.github/workflows/docker-publish.yml` to authenticate to both GHCR (`GITHUB_TOKEN`) and Docker Hub (`vars.DOCKERHUB_USERNAME` with fallback `marcoscmonteiro` + `secrets.DOCKERHUB_TOKEN`), pass both image repositories to `docker/metadata-action`, and keep `cache-from`/`cache-to` on GHCR.
 - **Consequences:** A single `docker/build-push-action` run publishes identical tags to both registries without duplicating builds or polluting Docker Hub with `:buildcache`. Repository public visibility on Docker Hub must be ensured in Docker Hub settings.
+
+## ADR-009: Keep `cu130` Base Image and Expand RunPod CUDA Allowlist to `13.4`
+- **Date:** 2026-12-14
+- **Status:** Accepted
+- **Context:** Evaluated whether `runpod-forgehub` should downgrade from `huchukato/comfyui-base:cu130` to CUDA 12.x (`cu128` is available on Docker Hub; `cu124`/`cu126` are not) and whether host drivers newer than CUDA 13.2 pose compatibility risks. Going below CUDA 12.8 drops native Blackwell (`sm_100`/`sm_120`) and `NVFP4` (`qwen3vl_32b_heretic_minimax_h3_nvfp4.safetensors`) support, while `cu130` containers remain backward-compatible with newer NVIDIA host drivers (CUDA 13.3, 13.4+). Additionally, omitting `allowedCudaVersions` in `.runpod/hub.json` would allow RunPod Hub to schedule the `cu130` image onto CUDA 12.x hosts, causing driver mismatches.
+- **Decision:** Keep `huchukato/comfyui-base:cu130` in `Dockerfile`, expand `allowedCudaVersions` in `.runpod/hub.json` and `.runpod/tests.json` to `["13.0", "13.1", "13.2", "13.3", "13.4"]`, and document in `README.md` that RunPod Template/Endpoint CUDA settings take precedence over `.runpod/` metadata.
+- **Consequences:** RunPod Hub deployments can schedule onto CUDA 13.3 and 13.4 hosts without exposing `cu130` to incompatible CUDA 12.x hosts, while Template/Endpoint deployments remain governed by their own RunPod UI settings. Any future downgrade to `cu128` requires verifying `int8_convrot`/`nvfp4` support, custom-node wheels, and TensorRT engine rebuilds.
+
+## ADR-010: Patch `ComfyUI-Upscaler-TensorRT-Auto` Aspect Ratio at Build and Boot Time
+- **Date:** 2026-12-14
+- **Status:** Accepted
+- **Context:** Upstream `huchukato/ComfyUI-Upscaler-TensorRT-Auto/utilities.py` (`get_final_resolutions`) excluded preset targets (`HD`, `FHD`, `1080p`, `2k`, `2K`, `4k`, `4K`) from portrait dimension swapping, distorting portrait videos (e.g. `1152×2048` stretched to `2560×1440`) and forcing non-16:9 ratios into 16:9.
+- **Decision:** Add an idempotent stdlib-only patch script (`patch_upscaler_aspect.py`) that replaces `get_final_resolutions` with an orientation-aware bounding-box fit rounded to even dimensions (`yuv420p`-safe), run it at build time in `Dockerfile` (fail-fast if upstream changes) and idempotently on boot in `serverless-entrypoint.sh` (for pre-existing persistent workspaces), backed by unit tests in `tests/test_patch_upscaler_aspect.py`.
+- **Consequences:** Portrait, square, and non-16:9 videos upscale without distortion under fixed resolution presets while scale multipliers (`2x`, `3x`, `4x`, `none`) remain unchanged; requires rebuilding/publishing the Docker image for live RunPod workers.

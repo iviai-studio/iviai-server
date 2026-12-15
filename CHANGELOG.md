@@ -10,14 +10,17 @@ All notable changes to `runpod-forgehub` are documented in this file.
 - Unit test coverage for media placeholder substitution in `tests/test_handler_v2.py`.
 - Preflight validation in `handler.py` (`_preflight_validate`) checking `/object_info` for missing custom nodes (before media upload) and missing `COMBO`-listed models/assets (with a single cache refresh fallback), plus readable ComfyUI `/prompt` `node_errors` formatting (`_format_prompt_error`).
 - Explicit volume preparation status tracking (`PREP_STATUS`, default `/tmp/comfy-prep.status.json`) in `populate-volume.sh` and `serverless-entrypoint.sh`, surfaced via `health_payload()` (`prep` field) and referenced in missing-model preflight errors.
+- Unit test coverage for `patch_upscaler_aspect.py` in `tests/test_patch_upscaler_aspect.py`.
 
 ### Changed
 - Updated `.github/workflows/docker-publish.yml` to dual-publish images to both Docker Hub (`marcoscmonteiro/runpod-forgehub`, configurable via `DOCKERHUB_USERNAME` variable) and GHCR (`ghcr.io/marcoscmonteiro/runpod-forgehub`) in a single build, keeping registry `buildcache` on GHCR.
-- Updated `README.md` with Docker Hub image references alongside GHCR.
+- Updated `README.md` with Docker Hub image references alongside GHCR, and added a note that RunPod Template/Endpoint CUDA settings take precedence over `.runpod/hub.json` and `.runpod/tests.json`.
+- Expanded `allowedCudaVersions` in `.runpod/hub.json` and `.runpod/tests.json` from `["13.0", "13.1", "13.2"]` to `["13.0", "13.1", "13.2", "13.3", "13.4"]`.
 
 ### Fixed
 - `_wait_prep()` in `handler.py` now raises `TimeoutError` if `PREP_DONE` is not created within `PREP_TIMEOUT_S`, and `populate-volume.sh` exits non-zero when any manifest download fails instead of silently continuing.
 - `_preflight_validate()` in `handler.py` now restricts missing-model checks to model/asset COMBO widgets (`_is_model_asset_combo`), preventing false positives on dynamic/config COMBO widgets such as `ComfyUI-PerfectVideoResolution.resolution='864x1184'`.
+- Added `patch_upscaler_aspect.py` (run at Docker build time in `Dockerfile` and idempotently on boot in `serverless-entrypoint.sh`) to patch `ComfyUI-Upscaler-TensorRT-Auto/utilities.py` (`get_final_resolutions`) so preset targets (`HD`, `FHD`, `1080p`, `2k`, `2K`, `4k`, `4K`) preserve input orientation and aspect ratio with even pixel dimensions for `yuv420p` encoding.
 
 ## [0.1.0] - 2026-12-13
 

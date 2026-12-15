@@ -48,6 +48,10 @@ rm -f "$PREP_DONE" "$PREP_STATUS"
         cp -rP --preserve=mode --no-preserve=timestamps,ownership "$BAKED/." "$COMFYUI_DIR/"
     fi
 
+    if [ -f "$COMFYUI_DIR/custom_nodes/ComfyUI-Upscaler-TensorRT-Auto/utilities.py" ]; then
+        python3 /opt/serverless/patch_upscaler_aspect.py "$COMFYUI_DIR/custom_nodes/ComfyUI-Upscaler-TensorRT-Auto/utilities.py" || true
+    fi
+
     cat > "$COMFYUI_DIR/extra_model_paths.yaml" << YAML
 runpod_volume:
   base_path: ${VOL_ROOT}/models
