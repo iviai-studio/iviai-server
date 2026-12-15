@@ -21,6 +21,8 @@ All notable changes to `runpod-forgehub` are documented in this file.
 - Expanded `allowedCudaVersions` in `.runpod/hub.json` and `.runpod/tests.json` from `["13.0", "13.1", "13.2"]` to `["13.0", "13.1", "13.2", "13.3", "13.4"]`.
 
 ### Fixed
+- `_clamp_seed_inputs()` in `handler.py`: deterministically folds out-of-range integer seed inputs (`seed`, `noise_seed`, `*_seed`, `*.seed`) into each node's `/object_info` `INT` `[min, max]` bounds before queueing (e.g. `QwenVL_Unified_PromptEnhancer` `uint32` `1..4294967295`), with unit/e2e tests in `tests/test_handler_v2.py`.
+- `_sync_pixaroma_seed_state()` in `handler.py`: keeps `PixaromaSeed.SeedState.runSeed` synchronized with `inputs["seed"]` after `params` injection and seed clamping, with unit/e2e tests in `tests/test_handler_v2.py`.
 - `update-models.sh`: fixed `MODEL_PROFILES` PID 1 env precedence (`--profiles` > shell env > `/proc/1/environ` > `core,mmh3`), added `qwen-all` expansion, manifest entry deduplication, `models-deprecated.txt` GC, `--prune-models`, and `--clean-cache`.
 - `populate-volume.sh`: added `qwen-all` expansion, manifest entry deduplication, orphan `.tmp`/`.tmp_hf_*` GC, and `HF_HUB_ENABLE_HF_TRANSFER=1 HF_HUB_DISABLE_XET=1` for `hf download` fallback.
 - `_wait_prep()` in `handler.py` now raises `TimeoutError` if `PREP_DONE` is not created within `PREP_TIMEOUT_S`, and `populate-volume.sh` exits non-zero when any manifest download fails instead of silently continuing.

@@ -706,6 +706,74 @@ def _preflight_validate(
         raise ValueError(msg)
 
 
+def _clamp_seed_inputs(prompt: dict[str, Any], object_info: dict[str, Any]) -> dict[str, Any]:
+    """Clamp/fold integer seed inputs to each node's ComfyUI object_info [min, max] bounds."""
+    if not isinstance(object_info, dict) or not object_info:
+        return prompt
+    for nid, node in prompt.items():
+        if not isinstance(node, dict):
+            continue
+        ct = str(node.get("class_type") or "")
+        inputs = node.get("inputs")
+        if not isinstance(inputs, dict):
+            continue
+        input_spec = (object_info.get(ct) or {}).get("input") or {}
+        widget_specs: dict[str, Any] = {}
+        for section in ("required", "optional"):
+            sec_dict = input_spec.get(section)
+            if isinstance(sec_dict, dict):
+                widget_specs.update(sec_dict)
+        for widget, val in inputs.items():
+            if not (widget in ("seed", "noise_seed") or widget.endswith(("_seed", ".seed"))):
+                continue
+            if not isinstance(val, int) or isinstance(val, bool):
+                continue
+            spec = widget_specs.get(widget)
+            if not (isinstance(spec, list) and len(spec) >= 2 and spec[0] == "INT" and isinstance(spec[1], dict)):
+                continue
+            cfg = spec[1]
+            raw_min = cfg.get("min")
+            raw_max = cfg.get("max")
+            min_v = raw_min if isinstance(raw_min, int) and not isinstance(raw_min, bool) else None
+            max_v = raw_max if isinstance(raw_max, int) and not isinstance(raw_max, bool) else None
+            if min_v is not None and max_v is not None and min_v <= max_v:
+                if val < min_v or val > max_v:
+                    clamped = min_v + (abs(val) % (max_v - min_v + 1))
+                    inputs[widget] = clamped
+                    print(f"[handler] clamped {ct} (#{nid}).{widget} from {val} to {clamped} [{min_v}, {max_v}]", flush=True)
+            elif max_v is not None and val > max_v:
+                clamped = val % (max_v + 1) if max_v >= 0 else max_v
+                inputs[widget] = clamped
+                print(f"[handler] clamped {ct} (#{nid}).{widget} from {val} to {clamped} [<= {max_v}]", flush=True)
+            elif min_v is not None and val < min_v:
+                inputs[widget] = min_v
+                print(f"[handler] clamped {ct} (#{nid}).{widget} from {val} to {min_v} [>= {min_v}]", flush=True)
+    return prompt
+
+
+def _sync_pixaroma_seed_state(prompt: dict[str, Any]) -> dict[str, Any]:
+    """Keep PixaromaSeed.SeedState.runSeed synchronized with inputs['seed']."""
+    for node in prompt.values():
+        if not isinstance(node, dict) or node.get("class_type") != "PixaromaSeed":
+            continue
+        inputs = node.get("inputs")
+        if not isinstance(inputs, dict):
+            continue
+        seed = inputs.get("seed")
+        if not isinstance(seed, int) or isinstance(seed, bool):
+            continue
+        try:
+            state = json.loads(inputs.get("SeedState") or "{}")
+            if not isinstance(state, dict):
+                state = {}
+        except Exception:
+            state = {}
+        if state.get("runSeed") != seed:
+            state["runSeed"] = seed
+            inputs["SeedState"] = json.dumps(state)
+    return prompt
+
+
 def _validate_v2_prompt_graph(inputs: dict[str, Any]) -> dict[str, Any]:
     pg = inputs.get("prompt_graph")
     if not isinstance(pg, dict) or not pg:
@@ -740,6 +808,8 @@ async def handler(job: dict[str, Any]) -> dict[str, Any]:
         # Refresh /object_info once in case models finished landing on disk after boot.
         object_info = await _get_cached_object_info(force_refresh=True)
         _preflight_validate(prompt, object_info, prep_status=_read_prep_status(), check_models=True)
+    prompt = _clamp_seed_inputs(prompt, object_info)
+    prompt = _sync_pixaroma_seed_state(prompt)
     print(f"[handler] queuing V2 prompt ({len(prompt)} nodes)", flush=True)
     started = time.time()
     history = await _queue_and_wait(prompt)

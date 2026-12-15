@@ -332,3 +332,145 @@ def test_preflight_ignores_non_model_dynamic_combo_widgets():
     }
     # Should not raise for dynamic WxH resolution values on non-model COMBO widgets.
     worker._preflight_validate(prompt, object_info, check_models=True)
+
+
+def test_clamp_seed_inputs_respects_object_info_bounds():
+    object_info = {
+        "QwenVL_Unified_PromptEnhancer": {
+            "input": {
+                "required": {
+                    "seed": ["INT", {"default": 1, "min": 1, "max": 4294967295}],
+                    "max_tokens": ["INT", {"default": 8192, "min": 1, "max": 8192}],
+                }
+            }
+        },
+        "RandomNoise": {
+            "input": {
+                "required": {
+                    "noise_seed": ["INT", {"default": 0, "min": 0, "max": 2**64 - 1}],
+                }
+            }
+        },
+    }
+    prompt = {
+        "544:549": {
+            "class_type": "QwenVL_Unified_PromptEnhancer",
+            "inputs": {"seed": 2717924796164703, "max_tokens": 99999},
+        },
+        "544:550": {
+            "class_type": "QwenVL_Unified_PromptEnhancer",
+            "inputs": {"seed": 0},
+        },
+        "544:551": {
+            "class_type": "QwenVL_Unified_PromptEnhancer",
+            "inputs": {"seed": 1111229977},
+        },
+        "544:555": {
+            "class_type": "RandomNoise",
+            "inputs": {"noise_seed": ["548", 0]},
+        },
+    }
+
+    worker._clamp_seed_inputs(prompt, object_info)
+
+    s_clamped = prompt["544:549"]["inputs"]["seed"]
+    assert 1 <= s_clamped <= 4294967295
+    assert prompt["544:549"]["inputs"]["max_tokens"] == 99999
+    assert 1 <= prompt["544:550"]["inputs"]["seed"] <= 4294967295
+    assert prompt["544:551"]["inputs"]["seed"] == 1111229977
+    assert prompt["544:555"]["inputs"]["noise_seed"] == ["548", 0]
+
+
+def test_handler_clamps_out_of_range_seed_before_queueing():
+    graph = {
+        "544:549": {
+            "class_type": "QwenVL_Unified_PromptEnhancer",
+            "inputs": {"seed": 2717924796164703},
+        },
+        "2": {"class_type": "SaveImage", "inputs": {"images": ["544:549", 0]}},
+    }
+    queued_prompts = []
+
+    async def fake_ensure():
+        return None
+
+    async def fake_object_info(force_refresh: bool = False):
+        return {
+            "QwenVL_Unified_PromptEnhancer": {
+                "input": {"required": {"seed": ["INT", {"default": 1, "min": 1, "max": 4294967295}]}}
+            },
+            "SaveImage": {"input": {"required": {"images": ["IMAGE"]}}},
+        }
+
+    async def fake_wait(prompt):
+        queued_prompts.append(prompt)
+        return {"outputs": {}}
+
+    with patch.object(worker, "_ensure_comfy", side_effect=fake_ensure), \
+         patch.object(worker, "_get_cached_object_info", side_effect=fake_object_info), \
+         patch.object(worker, "_queue_and_wait", side_effect=fake_wait):
+        asyncio.run(worker.handler({"id": "clamp-e2e", "input": {"prompt_graph": graph}}))
+
+    assert len(queued_prompts) == 1
+    assert 1 <= queued_prompts[0]["544:549"]["inputs"]["seed"] <= 4294967295
+
+
+def test_sync_pixaroma_seed_state_updates_run_seed_and_preserves_keys():
+    prompt = {
+        "548": {
+            "class_type": "PixaromaSeed",
+            "inputs": {
+                "SeedState": json.dumps({"runSeed": 7460733854779319, "mode": "random"}),
+                "seed": 424242,
+            },
+        },
+        "549": {
+            "class_type": "PixaromaSeed",
+            "inputs": {"SeedState": "not-json", "seed": 777},
+        },
+    }
+    worker._sync_pixaroma_seed_state(prompt)
+    assert json.loads(prompt["548"]["inputs"]["SeedState"]) == {"runSeed": 424242, "mode": "random"}
+    assert json.loads(prompt["549"]["inputs"]["SeedState"]) == {"runSeed": 777}
+
+
+def test_handler_syncs_pixaroma_seed_state_after_params_and_clamping():
+    graph = {
+        "548": {
+            "class_type": "PixaromaSeed",
+            "inputs": {
+                "SeedState": json.dumps({"runSeed": 7460733854779319}),
+                "seed": 7460733854779319,
+            },
+        },
+        "2": {"class_type": "SaveImage", "inputs": {"images": ["548", 0]}},
+    }
+    queued_prompts = []
+
+    async def fake_ensure():
+        return None
+
+    async def fake_object_info(force_refresh: bool = False):
+        return {
+            "PixaromaSeed": {
+                "input": {"required": {"seed": ["INT", {"default": 1, "min": 1, "max": 4294967295}]}}
+            },
+            "SaveImage": {"input": {"required": {"images": ["IMAGE"]}}},
+        }
+
+    async def fake_wait(prompt):
+        queued_prompts.append(prompt)
+        return {"outputs": {}}
+
+    with patch.object(worker, "_ensure_comfy", side_effect=fake_ensure), \
+         patch.object(worker, "_get_cached_object_info", side_effect=fake_object_info), \
+         patch.object(worker, "_queue_and_wait", side_effect=fake_wait):
+        asyncio.run(worker.handler({
+            "id": "pix-seed-e2e",
+            "input": {"prompt_graph": graph, "params": {"548:seed": 2717924796164703}},
+        }))
+
+    assert len(queued_prompts) == 1
+    node_548 = queued_prompts[0]["548"]["inputs"]
+    assert 1 <= node_548["seed"] <= 4294967295
+    assert json.loads(node_548["SeedState"])["runSeed"] == node_548["seed"]
