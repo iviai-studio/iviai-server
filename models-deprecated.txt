@@ -1,3 +1,5 @@
 # Deprecated models GC allowlist for runpod-forgehub.
 # Format (tab-separated): <models subdir>	<filename>
 # Files listed here are removed BEFORE downloading new models in populate-volume.sh and update-models.sh.
+diffusion_models	qwen-image-2.1-stdit-R0300-INT8-ComRol-comfy.safetensors
+diffusion_models	qwen_image_2.1_int8_convrot.safetensors

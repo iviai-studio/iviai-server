@@ -32,7 +32,7 @@
         "input": {
           "type": "string",
           "name": "Model profiles",
-          "description": "Comma-separated manifest profiles under manifests/ (e.g. core,mmh3).",
+          "description": "Comma-separated manifest profiles under manifests/ (core, mmh3, qwen21, krea2, pimpmypony, ltx25; shortcut: qwen-all).",
           "default": "core,mmh3"
         }
       },

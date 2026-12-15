@@ -62,6 +62,7 @@ runpod_volume:
   vae: vae
   text_encoders: text_encoders
   clip_projections: clip_projections
+  latent_upscale_models: latent_upscale_models
   LLM: LLM
   clip: clip
   clip_vision: clip_vision

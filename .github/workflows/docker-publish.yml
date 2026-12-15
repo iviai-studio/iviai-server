@@ -47,8 +47,8 @@ jobs:
       - name: Install test dependencies
         run: pip install --no-cache-dir pytest aiohttp
 
-      - name: Run V2 unit tests
-        run: pytest tests/test_handler_v2.py -v
+      - name: Run unit tests
+        run: pytest -v
 
   build-and-push:
     needs: test

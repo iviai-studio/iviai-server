@@ -6,7 +6,8 @@ ENV GIT_TERMINAL_PROMPT=0
 # ──────────────────────────────────────────────────────────────────────────────
 # Custom nodes — Core / Universal layer
 # ──────────────────────────────────────────────────────────────────────────────
-RUN dl() { \
+ARG NODES_BUST=0
+RUN echo "nodes bust: ${NODES_BUST}" && dl() { \
     local user="$1" repo="$2" branch="${3:-main}" dir="$4"; \
     echo "Cloning $user/$repo ($branch) -> $dir"; \
     git clone --depth 1 --branch "$branch" "https://github.com/$user/$repo.git" "/opt/comfyui-baked/custom_nodes/$dir"; \
@@ -20,10 +21,16 @@ RUN dl() { \
     dl huchukato ComfyUI-TagForge v2.3.0 ComfyUI-TagForge && \
     dl huchukato ComfyUI-PerfectVideoResolution master ComfyUI-PerfectVideoResolution && \
     dl huchukato ComfyUI-MiniMaxH3-Director-Enhanced main ComfyUI-MiniMaxH3-Director-Enhanced && \
+    rm -rf /opt/comfyui-baked/custom_nodes/ComfyUI-LTX-Director-Enhanced && \
+    dl huchukato ComfyUI-LTX-Director-Enhanced main ComfyUI-LTX-Director-Enhanced && \
     dl pixaroma ComfyUI-Pixaroma main ComfyUI-Pixaroma && \
+    rm -rf /opt/comfyui-baked/custom_nodes/ComfyUI-KJNodes && \
     dl kijai ComfyUI-KJNodes main ComfyUI-KJNodes && \
     dl ltdrdata ComfyUI-Impact-Pack Main ComfyUI-Impact-Pack && \
     dl ltdrdata ComfyUI-Impact-Subpack main ComfyUI-Impact-Subpack && \
+    dl rgthree rgthree-comfy main rgthree-comfy && \
+    dl huchukato ComfyUI-HuggingFace main ComfyUI-HuggingFace && \
+    dl lbouaraba comfyui-krea2edit main comfyui-krea2edit && \
     rm -rf /opt/comfyui-baked/custom_nodes/*/.git
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -39,14 +46,14 @@ RUN bash -c 'cd /opt/comfyui-baked/custom_nodes && for node_dir in */; do \
         fi; \
     done' && \
     pip install --no-cache-dir --no-deps "transformers>=5.2.0" && \
-    pip install --no-cache-dir 'runpod>=1.12' aiohttp requests boto3 "huggingface_hub[cli]" && \
+    pip install --no-cache-dir 'runpod>=1.12' aiohttp requests boto3 "huggingface_hub[cli]" hf_transfer && \
     pip cache purge && \
     find /usr /opt -name build_sam.py -exec sed -i 's|torch\.load(f)|torch.load(f, weights_only=False)|' {} + 2>/dev/null || true
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Model dirs (populated on network volume via extra_model_paths.yaml)
 # ──────────────────────────────────────────────────────────────────────────────
-RUN mkdir -p /opt/comfyui-baked/models/{vae,vae_approx,diffusion_models,unet,text_encoders,clip_projections,loras,checkpoints,LLM,clip,clip_vision,ultralytics/bbox,sams}
+RUN mkdir -p /opt/comfyui-baked/models/{vae,vae_approx,diffusion_models,unet,text_encoders,clip_projections,loras,checkpoints,latent_upscale_models,upscale_models,LLM,clip,clip_vision,ultralytics/bbox,sams}
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Dual-mode entrypoint (Serverless + Pod) + V2-only handler + Pod API server

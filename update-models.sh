@@ -15,7 +15,8 @@ set -uo pipefail
 
 REPO="${MANIFEST_REPO:-marcoscmonteiro/runpod-forgehub}"
 BRANCH="${MANIFEST_BRANCH:-main}"
-MODEL_PROFILES="${MODEL_PROFILES:-core,mmh3}"
+MODEL_PROFILES_ARG=""
+MODEL_PROFILES="${MODEL_PROFILES:-}"
 SCRIPT_PATH="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
@@ -62,7 +63,7 @@ EOF
 
 while [ $# -gt 0 ]; do
     case "$1" in
-        --profiles)           shift; MODEL_PROFILES="${1:-$MODEL_PROFILES}" ;;
+        --profiles)           shift; MODEL_PROFILES_ARG="${1:-}" ;;
         --dry-run)            DRY_RUN=1 ;;
         --missing-only)       MISSING_ONLY=1 ;;
         --local)              USE_LOCAL=1 ;;
@@ -106,6 +107,36 @@ for _v in HF_TOKEN HUGGINGFACE_TOKEN HUGGING_FACE_HUB_TOKEN GITHUB_TOKEN GH_TOKE
     load_pid1_env "$_v"
 done
 
+[ -n "$MODEL_PROFILES_ARG" ] && MODEL_PROFILES="$MODEL_PROFILES_ARG"
+MODEL_PROFILES="${MODEL_PROFILES:-core,mmh3}"
+
+expand_profiles() {
+    local raw_csv="$1"
+    local out=()
+    local seen=" "
+    local raw_p p sub
+    IFS=',' read -ra _parts <<< "$raw_csv"
+    for raw_p in "${_parts[@]}"; do
+        p="$(echo "$raw_p" | xargs)"
+        [ -z "$p" ] && continue
+        case "$p" in
+            qwen-all) _expanded=("qwen21" "krea2" "pimpmypony") ;;
+            *)        _expanded=("$p") ;;
+        esac
+        for sub in "${_expanded[@]}"; do
+            if [[ "$seen" != *" $sub "* ]]; then
+                seen="${seen}${sub} "
+                out+=("$sub")
+            fi
+        done
+    done
+    local IFS=','
+    echo "${out[*]}"
+}
+
+EXPANDED_PROFILES="$(expand_profiles "$MODEL_PROFILES")"
+[ -n "$EXPANDED_PROFILES" ] || EXPANDED_PROFILES="$MODEL_PROFILES"
+
 HF_TOKEN="${HF_TOKEN:-${HUGGINGFACE_TOKEN:-${HUGGING_FACE_HUB_TOKEN:-}}}"
 GITHUB_TOKEN="${GITHUB_TOKEN:-${GH_TOKEN:-}}"
 
@@ -135,7 +166,7 @@ echo "=================================================================="
 echo " runpod-forgehub — Network Volume Model Updater & Output Cleaner"
 echo "=================================================================="
 echo " Volume root : $VOL_ROOT"
-echo " Profiles    : $MODEL_PROFILES"
+echo " Profiles    : $EXPANDED_PROFILES"
 echo " Free space  : $(df -h "$VOL_ROOT" | awk 'NR==2{print $4" free of "$2" ("$5" used)"}')"
 echo " Mode        : $([ "$DRY_RUN" = 1 ] && echo "DRY-RUN" || echo "LIVE")$([ "$CLEAN_OUTPUTS_ONLY" = 1 ] && echo " (outputs-only)" || true)"
 echo "=================================================================="
@@ -262,13 +293,14 @@ human_bytes() {
 bootstrap_tools
 
 sync_models() {
+    local manifest_raw="/tmp/runpod-forgehub-manifest-raw.$$.txt"
     local manifest_active="/tmp/runpod-forgehub-manifest.$$.txt"
+    : > "$manifest_raw"
     : > "$manifest_active"
     mkdir -p "$VOL_ROOT/manifests"
 
-    IFS=',' read -ra PROFILES <<< "$MODEL_PROFILES"
-    for raw_p in "${PROFILES[@]}"; do
-        p="$(echo "$raw_p" | xargs)"
+    IFS=',' read -ra PROFILES <<< "$EXPANDED_PROFILES"
+    for p in "${PROFILES[@]}"; do
         [ -z "$p" ] && continue
         local p_local="$VOL_ROOT/manifests/${p}.txt"
         local p_tmp="/tmp/manifest-${p}.$$.txt"
@@ -277,16 +309,16 @@ sync_models() {
             local p_url="https://raw.githubusercontent.com/${REPO}/${BRANCH}/manifests/${p}.txt"
             if gh_fetch "$p_url" "$p_tmp" && [ -s "$p_tmp" ]; then
                 sed -i 's/\r$//' "$p_tmp" 2>/dev/null || true
-                cat "$p_tmp" >> "$manifest_active"
-                printf '\n' >> "$manifest_active"
+                cat "$p_tmp" >> "$manifest_raw"
+                printf '\n' >> "$manifest_raw"
                 [ "$DRY_RUN" = 0 ] && cp -f "$p_tmp" "$p_local" 2>/dev/null || true
                 loaded=1
             fi
             rm -f "$p_tmp"
         fi
         if [ "$loaded" = 0 ] && [ -f "$p_local" ]; then
-            cat "$p_local" >> "$manifest_active"
-            printf '\n' >> "$manifest_active"
+            cat "$p_local" >> "$manifest_raw"
+            printf '\n' >> "$manifest_raw"
             loaded=1
         fi
         if [ "$loaded" = 0 ]; then
@@ -294,15 +326,50 @@ sync_models() {
         fi
     done
 
+    awk -F'\t' '!/^[[:space:]]*(#|$)/ && !seen[$1 "\t" $2]++' "$manifest_raw" > "$manifest_active"
+    rm -f "$manifest_raw"
+
     if [ ! -s "$manifest_active" ]; then
         rm -f "$manifest_active"
-        echo "error: no active profile manifests resolved for '$MODEL_PROFILES'" >&2
+        echo "error: no active profile manifests resolved for '$EXPANDED_PROFILES'" >&2
         return 1
     fi
 
     if [ "$DRY_RUN" = 0 ] && command -v flock >/dev/null 2>&1; then
         exec 9>"$VOL_ROOT/.populate.lock"
         flock 9
+    fi
+
+    if [ "$NO_GC" = 0 ]; then
+        local dep_file="$VOL_ROOT/models-deprecated.txt"
+        local dep_tmp="/tmp/models-deprecated.$$.txt"
+        if [ "$USE_LOCAL" = 0 ]; then
+            local dep_url="https://raw.githubusercontent.com/${REPO}/${BRANCH}/models-deprecated.txt"
+            if gh_fetch "$dep_url" "$dep_tmp" && [ -s "$dep_tmp" ]; then
+                sed -i 's/\r$//' "$dep_tmp" 2>/dev/null || true
+                [ "$DRY_RUN" = 0 ] && cp -f "$dep_tmp" "$dep_file" 2>/dev/null || true
+                dep_file="$dep_tmp"
+            else
+                rm -f "$dep_tmp"
+            fi
+        fi
+        if [ -f "$dep_file" ]; then
+            while IFS=$'\t' read -r sub name; do
+                case "$sub" in ''|\#*) continue;; esac
+                local d_path="$M/$sub/$name"
+                if [ -f "$d_path" ]; then
+                    if [ "$DRY_RUN" = 1 ]; then
+                        echo "[GC]     WOULD REMOVE deprecated $sub/$name"
+                    else
+                        local sz
+                        sz=$(du -h "$d_path" | awk '{print $1}')
+                        rm -f "$d_path"
+                        echo "[GC]     removed deprecated $sub/$name (freed $sz)"
+                    fi
+                fi
+            done < "$dep_file"
+        fi
+        rm -f "$dep_tmp"
     fi
 
     mkdir -p "$M"
@@ -359,13 +426,57 @@ sync_models() {
         fi
     done < "$manifest_active"
 
+    if [ "$PRUNE_MODELS" = 1 ] && [ -d "$M" ]; then
+        while IFS= read -r -d '' f; do
+            local rel="${f#$M/}"
+            case "$rel" in
+                .trash/*|.manifest.etags|tensorrt/*|onnx/*|*.tmp|*/.tmp_hf_*/*|.tmp_hf_*/*) continue ;;
+            esac
+            if ! awk -F'\t' -v r="$rel" '($1 "/" $2) == r { found=1; exit } END { exit !found }' "$manifest_active"; then
+                if [ "$DRY_RUN" = 1 ]; then
+                    echo "[PRUNE]  WOULD MOVE $rel -> models/.trash/$rel"
+                else
+                    mkdir -p "$(dirname "$M/.trash/$rel")"
+                    mv -f "$f" "$M/.trash/$rel"
+                    echo "[PRUNE]  moved $rel -> models/.trash/$rel"
+                fi
+            fi
+        done < <(find "$M" -type f -print0 2>/dev/null)
+    fi
+
     rm -f "$manifest_active"
     echo "── Summary: ok=$c_ok downloaded=$c_dl updated=$c_upd failed=$c_fail ──"
     [ "$c_fail" -eq 0 ]
 }
 
+clean_cache() {
+    for target in "$M/.trash" "$VOL_ROOT/.xet_cache"; do
+        if [ -d "$target" ]; then
+            if [ "$DRY_RUN" = 1 ]; then
+                echo "[CACHE]  WOULD REMOVE $target"
+            else
+                rm -rf "$target"
+                echo "[CACHE]  removed $target"
+            fi
+        fi
+    done
+    if [ -d "$M" ]; then
+        while IFS= read -r -d '' d; do
+            if [ "$DRY_RUN" = 1 ]; then
+                echo "[CACHE]  WOULD REMOVE $d"
+            else
+                rm -rf "$d"
+                echo "[CACHE]  removed $d"
+            fi
+        done < <(find "$M" -mindepth 2 -type d -name '.tmp_hf_*' -print0 2>/dev/null)
+    fi
+}
+
 rc=0
 if [ "$CLEAN_OUTPUTS_ONLY" = 0 ]; then
     sync_models || rc=$?
+fi
+if [ "$CLEAN_CACHE" = 1 ]; then
+    clean_cache
 fi
 exit "$rc"

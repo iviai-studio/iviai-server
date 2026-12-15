@@ -35,3 +35,9 @@ flowchart TD
 
 - `serverless-entrypoint.sh` auto-detects **Serverless** (`RUNPOD_ENDPOINT_ID` set) vs **Pod** (`RUNPOD_POD_ID` set without `RUNPOD_ENDPOINT_ID`), or honors explicit `RUN_MODE=pod|serverless`.
 - In **Pod** mode, ComfyUI runs from `/opt/comfyui-baked` on local container disk (avoiding FUSE import hangs) while reading models from `/workspace/models`, exposing ComfyUI UI on port `8188` and the RunPod-compatible V2 API on port `8000`.
+
+## Modular Model Profiles
+
+- Controlled via `MODEL_PROFILES` (default `core,mmh3`), selecting atomic manifests under `manifests/<profile>.txt` (`core`, `mmh3`, `qwen21`, `krea2`, `pimpmypony`, `ltx25`) plus the `qwen-all` shortcut (`qwen21,krea2,pimpmypony`).
+- `populate-volume.sh`, `update-models.sh`, and `handler.py` expand aliases and deduplicate profile names and `<subdir>\t<filename>` manifest entries.
+- `update-models.sh` supports `models-deprecated.txt` pre-download GC, `--prune-models` (moving unreferenced models to `models/.trash/`), and `--clean-cache`.

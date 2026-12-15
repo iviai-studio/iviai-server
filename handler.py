@@ -48,9 +48,25 @@ _BOOT_ERR: Exception | None = None
 _OBJECT_INFO_CACHE: dict[str, Any] | None = None
 
 
-def active_profiles() -> list[str]:
-    """Return configured model profile names from MODEL_PROFILES."""
-    return [p.strip() for p in MODEL_PROFILES.split(",") if p.strip()]
+PROFILE_ALIASES: dict[str, tuple[str, ...]] = {
+    "qwen-all": ("qwen21", "krea2", "pimpmypony"),
+}
+
+
+def active_profiles(profiles_str: str | None = None) -> list[str]:
+    """Return expanded, deduplicated model profile names from MODEL_PROFILES."""
+    raw = MODEL_PROFILES if profiles_str is None else profiles_str
+    result: list[str] = []
+    seen: set[str] = set()
+    for part in raw.split(","):
+        name = part.strip()
+        if not name:
+            continue
+        for expanded in PROFILE_ALIASES.get(name, (name,)):
+            if expanded not in seen:
+                seen.add(expanded)
+                result.append(expanded)
+    return result
 
 
 def _http(path: str, payload: dict[str, Any] | None = None, timeout: int = 30) -> bytes:

@@ -1,0 +1,12 @@
+# Pony / Illustrious checkpoints & HiresFix upscaler manifest for runpod-forgehub.
+# Format (tab-separated): <models subdir>	<filename>	<URL>
+#
+# ── Checkpoints ──
+checkpoints	ilustmix_v111.safetensors	https://huggingface.co/huchukato/garage/resolve/main/checkpoints/illustrious/ilustmix_v111.safetensors
+checkpoints	pimpmypony_pmpIncaseStyle.safetensors	https://huggingface.co/huchukato/garage/resolve/main/checkpoints/pmp/pimpmypony_pmpIncaseStyle.safetensors
+# ── Extra checkpoints kept off auto-download (fetch via ComfyUI-HuggingFace or HF links) ──
+# checkpoints	pimpmypony_pmpRealAnime.safetensors	https://huggingface.co/huchukato/garage/resolve/main/checkpoints/pmp/pimpmypony_pmpRealAnime.safetensors
+# checkpoints	pony_realism_stable_yogi_illustrious_v55.safetensors	https://huggingface.co/huchukato/garage/resolve/main/checkpoints/pony/realism_stable_yogi_illustrious_v55.safetensors
+# checkpoints	pimpmypony_pmpSemiRealAnime.safetensors	https://huggingface.co/huchukato/garage/resolve/main/checkpoints/pmp/pimpmypony_pmpSemiRealAnime.safetensors
+# ── HiresFix upscaler ──
+upscale_models	4xUltrasharp_4xUltrasharpV10.pth	https://huggingface.co/huchukato/garage/resolve/main/upscale_models/4xUltrasharp_4xUltrasharpV10.pth

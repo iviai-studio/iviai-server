@@ -72,3 +72,13 @@
 - **Context:** Upstream `huchukato/ComfyUI-Upscaler-TensorRT-Auto/utilities.py` (`get_final_resolutions`) excluded preset targets (`HD`, `FHD`, `1080p`, `2k`, `2K`, `4k`, `4K`) from portrait dimension swapping, distorting portrait videos (e.g. `1152×2048` stretched to `2560×1440`) and forcing non-16:9 ratios into 16:9.
 - **Decision:** Add an idempotent stdlib-only patch script (`patch_upscaler_aspect.py`) that replaces `get_final_resolutions` with an orientation-aware bounding-box fit rounded to even dimensions (`yuv420p`-safe), run it at build time in `Dockerfile` (fail-fast if upstream changes) and idempotently on boot in `serverless-entrypoint.sh` (for pre-existing persistent workspaces), backed by unit tests in `tests/test_patch_upscaler_aspect.py`.
 - **Consequences:** Portrait, square, and non-16:9 videos upscale without distortion under fixed resolution presets while scale multipliers (`2x`, `3x`, `4x`, `none`) remain unchanged; requires rebuilding/publishing the Docker image for live RunPod workers.
+
+## ADR-011: Unified ComfyUI Image with Atomic Model Profiles & `qwen-all` Alias
+- **Date:** 2026-12-15
+- **Status:** Accepted
+- **Context:** Incorporating `huchukato/runpod-qwen21` (Qwen Image 2.1, Krea 2, Pony/Illustrious) and `huchukato/runpod-ltx-25` (LTX 2.5) into `runpod-forgehub` without bloating every Network Volume (~60 GB+ per family). Meanwhile, `huchukato/runpod-audiobook` is a standalone Python/TTS service (`python:3.12-slim` + `cu128` + baked Qwen3-TTS/Kokoro), not a ComfyUI worker.
+- **Decision:**
+  1. Keep a single ComfyUI Docker image (`runpod-forgehub`) with all required custom nodes baked in (`rgthree-comfy`, `ComfyUI-HuggingFace`, `comfyui-krea2edit`, `ComfyUI-LTX-Director-Enhanced`), while keeping `runpod-audiobook` as a separate non-ComfyUI image.
+  2. Split `runpod-qwen21` into atomic manifests (`manifests/qwen21.txt`, `manifests/krea2.txt`, `manifests/pimpmypony.txt`) and add `manifests/ltx25.txt`, keeping `MODEL_PROFILES` default as `core,mmh3`.
+  3. Support the `qwen-all` shortcut alias (`qwen21,krea2,pimpmypony`) and profile/entry deduplication across `handler.py`, `populate-volume.sh`, and `update-models.sh`, plus `update-models.sh` `--prune-models` / `--clean-cache` / deprecated GC and `MODEL_PROFILES` PID 1 env precedence fix.
+- **Consequences:** Operators can provision only the exact model families needed per RunPod endpoint/pod while sharing one CI/CD image.

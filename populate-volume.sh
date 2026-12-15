@@ -19,6 +19,33 @@ MANIFEST="${MANIFEST:-}"
 PREP_STATUS="${PREP_STATUS:-/tmp/comfy-prep.status.json}"
 M="$VOL_ROOT/models"
 
+expand_profiles() {
+    local raw_csv="$1"
+    local out=()
+    local seen=" "
+    local raw_p p sub
+    IFS=',' read -ra _parts <<< "$raw_csv"
+    for raw_p in "${_parts[@]}"; do
+        p="$(echo "$raw_p" | xargs)"
+        [ -z "$p" ] && continue
+        case "$p" in
+            qwen-all) _expanded=("qwen21" "krea2" "pimpmypony") ;;
+            *)        _expanded=("$p") ;;
+        esac
+        for sub in "${_expanded[@]}"; do
+            if [[ "$seen" != *" $sub "* ]]; then
+                seen="${seen}${sub} "
+                out+=("$sub")
+            fi
+        done
+    done
+    local IFS=','
+    echo "${out[*]}"
+}
+
+EXPANDED_PROFILES="$(expand_profiles "$MODEL_PROFILES")"
+[ -n "$EXPANDED_PROFILES" ] || EXPANDED_PROFILES="$MODEL_PROFILES"
+
 write_prep_status() {
     local status="$1"
     local err_msg="${2:-}"
@@ -28,7 +55,7 @@ write_prep_status() {
     local fail_n="${6:-0}"
     local failed_list="${7:-}"
     if command -v python3 >/dev/null 2>&1; then
-        python3 - "$PREP_STATUS" "$status" "$VOL_ROOT" "$MODEL_PROFILES" "$total_n" "$ok_n" "$skip_n" "$fail_n" "$err_msg" "$failed_list" << 'PY' || true
+        python3 - "$PREP_STATUS" "$status" "$VOL_ROOT" "$EXPANDED_PROFILES" "$total_n" "$ok_n" "$skip_n" "$fail_n" "$err_msg" "$failed_list" << 'PY' || true
 import json, sys, time
 path, status, vol_root, profiles, total_n, ok_n, skip_n, fail_n, err_msg, failed_raw = sys.argv[1:11]
 failed_models = [x for x in failed_raw.split("\n") if x.strip()]
@@ -73,20 +100,22 @@ if [ -n "$MANIFEST" ]; then
     fi
     ACTIVE_MANIFEST="$MANIFEST"
 else
+    RAW_MANIFEST="/tmp/merged-manifest-raw.$$.txt"
     MERGED_MANIFEST="/tmp/merged-manifest.$$.txt"
-    : > "$MERGED_MANIFEST"
-    IFS=',' read -ra PROFILES <<< "$MODEL_PROFILES"
-    for raw_p in "${PROFILES[@]}"; do
-        p="$(echo "$raw_p" | xargs)"
+    : > "$RAW_MANIFEST"
+    IFS=',' read -ra PROFILES <<< "$EXPANDED_PROFILES"
+    for p in "${PROFILES[@]}"; do
         [ -z "$p" ] && continue
         pfile="$MANIFESTS_DIR/${p}.txt"
         if [ -f "$pfile" ]; then
-            cat "$pfile" >> "$MERGED_MANIFEST"
-            printf '\n' >> "$MERGED_MANIFEST"
+            cat "$pfile" >> "$RAW_MANIFEST"
+            printf '\n' >> "$RAW_MANIFEST"
         else
             echo "populate: warning — profile manifest not found: $pfile" >&2
         fi
     done
+    awk -F'\t' '!/^[[:space:]]*(#|$)/ && !seen[$1 "\t" $2]++' "$RAW_MANIFEST" > "$MERGED_MANIFEST"
+    rm -f "$RAW_MANIFEST"
     ACTIVE_MANIFEST="$MERGED_MANIFEST"
 fi
 
@@ -106,7 +135,21 @@ if [ -f "$DEPRECATED" ]; then
     done < "$DEPRECATED"
 fi
 
-echo "populate: profiles=${MODEL_PROFILES} free space on $VOL_ROOT: $(df -h "$VOL_ROOT" | awk 'NR==2{print $4" of "$2}')"
+while IFS= read -r -d '' tmp; do
+    base="$(basename "$tmp")"
+    case "$base" in
+        .tmp_hf_*) target="${base#.tmp_hf_}";;
+        *.tmp)     target="${base%.tmp}";;
+        *)         continue;;
+    esac
+    if ! grep -qF "$target" "$ACTIVE_MANIFEST"; then
+        sz=$(du -sh "$tmp" 2>/dev/null | awk '{print $1}')
+        rm -rf "$tmp"
+        echo "populate: gc removed orphan partial $base (freed $sz)"
+    fi
+done < <(find "$M" -mindepth 2 \( -name '*.tmp' -o -name '.tmp_hf_*' \) -print0 2>/dev/null)
+
+echo "populate: profiles=${EXPANDED_PROFILES} free space on $VOL_ROOT: $(df -h "$VOL_ROOT" | awk 'NR==2{print $4" of "$2}')"
 total=$(grep -vc '^\s*\(#\|$\)' "$ACTIVE_MANIFEST" || true)
 done_n=0
 ok_n=0
@@ -140,12 +183,13 @@ while IFS=$'\t' read -r sub name url; do
         repo_id=$(echo "$url" | awk -F/ '{print $4"/"$5}')
         repo_path=$(echo "$url" | sed -E 's#https?://[^/]+/[^/]+/[^/]+/resolve/[^/]+/(.+)#\1#')
         tmp_dir="$M/$sub/.tmp_hf_$name"
+        rm -rf "$tmp_dir"
         mkdir -p "$tmp_dir"
-        export HF_XET_HIGH_PERFORMANCE=1 HF_XET_CACHE="$VOL_ROOT/.xet_cache"
+        export HF_HUB_ENABLE_HF_TRANSFER=1 HF_HUB_DISABLE_XET=1
         if hf download "$repo_id" "$repo_path" --local-dir "$tmp_dir" && [ -f "$tmp_dir/$repo_path" ]; then
             mv -f "$tmp_dir/$repo_path" "$dest"; ok=1
         fi
-        [ "$ok" = 1 ] && rm -rf "$tmp_dir"
+        rm -rf "$tmp_dir"
     fi
     if [ "$ok" = 0 ]; then
         hdr=()
