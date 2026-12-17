@@ -92,3 +92,13 @@
   2. Add both legacy files (`LLM/GGUF/Qwen3.5-9B-The-Defiant-Fable-Uncnr-Heretic-NEO-MAX-Q6_K.gguf` and `LLM/GGUF/mmproj-BF16.gguf`) to `models-deprecated.txt` so `populate-volume.sh` / `update-models.sh` garbage-collect them before downloading the new pair, and enforce zero active/deprecated overlap in `tests/test_manifests.py`.
   3. Add an idempotent patch script `patch_qwenvl_gguf_models.py` (run in `Dockerfile` and `serverless-entrypoint.sh`, tested in `tests/test_patch_qwenvl_gguf_models.py`) to register `Qwen3.8-27B-Heretic-RVN-GGUF` in `ComfyUI-QwenVL-Mod/gguf_models.json`.
 - **Consequences:** Both `QwenVL_Unified*` (`GGUF: Qwen3.8-27B-Heretic-RVN-Q4_K_M.gguf`) and `LTXDirector` (`Qwen3.8-27B-Heretic-RVN-GGUF :: Qwen3.8-27B-Heretic-RVN-Q4_K_M.gguf`) resolve the pre-populated files cleanly without `[local]` prefixes or stale `mmproj` collisions; `core` profile disk footprint increases from ~7.2 GB to ~17 GB.
+
+## ADR-013: Manifest Storage Estimation via HTTP `HEAD` and `manifest-storage-sync` Project Skill
+- **Date:** 2026-12-17
+- **Status:** Accepted
+- **Context:** Model profile size estimates in `README.md` were hand-maintained approximations that drifted from actual Hugging Face weights (e.g., `qwen21` listed as ~30 GB vs. 17.69 GiB actual, `krea2` as ~15 GB vs. 20.71 GiB actual), and individual `manifests/*.txt` files had no per-manifest storage headers for operators provisioning RunPod Network Volumes.
+- **Decision:**
+  1. Compute exact remote file sizes via HTTP `HEAD` (with 1-byte `Range` `GET` fallback) using a stdlib-only script (`runpod-forgehub/.agents/skills/manifest-storage-sync/scripts/sync_manifest_storage.py`), reporting both binary **GiB** (`1024³`) and decimal **GB** (`1000³`).
+  2. Store `# Estimated storage: <GiB> GiB (<GB> GB) — <N> files (verified YYYY-MM-DD)` in each `manifests/*.txt` header (ignored by `populate-volume.sh` and `test_manifests.py`) and keep `README.md` profile estimates synchronized.
+  3. Enforce this workflow via the `manifest-storage-sync` project skill (`.agents/skills/manifest-storage-sync/SKILL.md`, mirrored at workspace root for parent-folder discovery).
+- **Consequences:** Operators get verified storage requirements per profile (`core`: 16.78 GiB, `mmh3`: 84.37 GiB, `qwen21`: 17.69 GiB, `krea2`: 20.71 GiB, `pimpmypony`: 13.14 GiB, `ltx25`: 43.36 GiB; 191.13 GiB / 205.22 GB deduplicated across all 38 unique files) without downloading weights, and future manifest edits automatically trigger header/doc updates.

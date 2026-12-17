@@ -5,6 +5,7 @@ All notable changes to `runpod-forgehub` are documented in this file.
 ## [Unreleased]
 
 ### Added
+- Project skill `.agents/skills/manifest-storage-sync/` (`SKILL.md` + `scripts/sync_manifest_storage.py`) to compute exact GiB/GB storage requirements via HTTP `HEAD` (with 1-byte `Range` fallback) for all `manifests/*.txt`, keep `# Estimated storage:` header comments and `README.md` profile estimates in sync (`--update` / `--check`).
 - Modular model manifests `manifests/qwen21.txt`, `manifests/krea2.txt`, `manifests/pimpmypony.txt`, and `manifests/ltx25.txt`, plus `qwen-all` profile shortcut (`qwen21,krea2,pimpmypony`).
 - Custom nodes `rgthree-comfy`, `ComfyUI-HuggingFace`, `comfyui-krea2edit`, and `ComfyUI-LTX-Director-Enhanced` + `hf_transfer` + `NODES_BUST` build arg in `Dockerfile`, and `latent_upscale_models` in `serverless-entrypoint.sh`.
 - `tests/test_manifests.py` validating manifest TSV format, URLs, and `qwen-all` alias expansion; updated CI workflow to run `pytest -v`.

@@ -1,5 +1,6 @@
 # MiniMax H3 family models manifest for runpod-forgehub (DiTs, Text Encoder, VAEs, LoRAs, RelayVSR).
 # Format (tab-separated): <models subdir>	<filename>	<URL>
+# Estimated storage: 84.37 GiB (90.59 GB) — 11 files (verified 2026-12-17)
 #
 # ── DiT — OliviaRossi PRISM/TriPRISM merges ──
 diffusion_models	PRISM_DMAD_PDMD_int8.safetensors	https://huggingface.co/OliviaRossi/Minimax-h3_Singularity-x-10Eros-Max_PRISM/resolve/main/PRISM_DMAD_PDMD_int8.safetensors

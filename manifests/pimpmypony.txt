@@ -1,5 +1,6 @@
 # Pony / Illustrious checkpoints & HiresFix upscaler manifest for runpod-forgehub.
 # Format (tab-separated): <models subdir>	<filename>	<URL>
+# Estimated storage: 13.14 GiB (14.11 GB) — 3 files (verified 2026-12-17)
 #
 # ── Checkpoints ──
 checkpoints	ilustmix_v111.safetensors	https://huggingface.co/huchukato/garage/resolve/main/checkpoints/illustrious/ilustmix_v111.safetensors

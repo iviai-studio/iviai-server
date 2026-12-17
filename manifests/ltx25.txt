@@ -1,5 +1,6 @@
 # LTX 2.5 family models manifest for runpod-forgehub (DiT, Text Encoder, AV VAEs, Latent Upscalers, LoRA, RelayVSR).
 # Format (tab-separated): <models subdir>	<filename>	<URL>
+# Estimated storage: 43.36 GiB (46.56 GB) — 10 files (verified 2026-12-17)
 #
 # ── DiT: LTX 2.5 22B distilled, INT8 ConvRot ──
 diffusion_models	ltx-2.5-22b-distilled-transformer-comfy-int8-convrot.safetensors	https://huggingface.co/huchukato/garage/resolve/main/diffusion_models/ltx-2.5-22b-distilled-transformer-comfy-int8-convrot.safetensors

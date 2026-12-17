@@ -1,5 +1,6 @@
 # Core / shared models manifest for runpod-forgehub (RIFE, Upscaler TRT, Ultralytics/SAM, QwenVL GGUF).
 # Format (tab-separated): <models subdir>	<filename>	<URL>
+# Estimated storage: 16.78 GiB (18.02 GB) — 7 files (verified 2026-12-17)
 #
 # ── RIFE ONNX source (engine auto-rebuild on GPU/TRT mismatch) ──
 onnx	rife425_ensemble_False_scale_1_sim.onnx	https://huggingface.co/huchukato/garage/resolve/main/onnx/rife/rife425_ensemble_False_scale_1_sim.onnx
