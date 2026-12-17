@@ -16,6 +16,7 @@ All notable changes to `runpod-forgehub` are documented in this file.
 - Unit test coverage for `patch_upscaler_aspect.py` in `tests/test_patch_upscaler_aspect.py`.
 
 ### Changed
+- Replaced QwenVL enhancer GGUF in `manifests/core.txt` (`Qwen3.5-9B-The-Defiant-Fable-Uncnr-Heretic-NEO-MAX-Q6_K.gguf` + `mmproj-BF16.gguf`) with `0bserverx/Qwen3.8-27B-Heretic-Abliterated-Uncensored-GGUF` (`Qwen3.8-27B-Heretic-RVN-Q4_K_M.gguf`) paired with Unsloth's official `mmproj-Qwen3.8-27B-BF16.gguf`, moved legacy files to `models-deprecated.txt` for automatic volume GC, and added `patch_qwenvl_gguf_models.py` (with unit tests) to register the model in `ComfyUI-QwenVL-Mod/gguf_models.json` for both `QwenVL_Unified*` and `LTXDirector`.
 - Updated `.github/workflows/docker-publish.yml` to dual-publish images to both Docker Hub (`marcoscmonteiro/runpod-forgehub`, configurable via `DOCKERHUB_USERNAME` variable) and GHCR (`ghcr.io/marcoscmonteiro/runpod-forgehub`) in a single build, keeping registry `buildcache` on GHCR.
 - Updated `README.md` with Docker Hub image references alongside GHCR, and added a note that RunPod Template/Endpoint CUDA settings take precedence over `.runpod/hub.json` and `.runpod/tests.json`.
 - Expanded `allowedCudaVersions` in `.runpod/hub.json` and `.runpod/tests.json` from `["13.0", "13.1", "13.2"]` to `["13.0", "13.1", "13.2", "13.3", "13.4"]`.

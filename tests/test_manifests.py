@@ -74,6 +74,36 @@ def test_models_deprecated_is_valid_tsv():
         assert subdir and filename
 
 
+def test_active_manifests_do_not_collide_with_deprecated():
+    """Active manifest entries must never appear in models-deprecated.txt.
+
+    Otherwise populate-volume.sh would delete and re-download the file on every boot,
+    or skip replacing an older file that shares a generic filename (e.g. mmproj-BF16.gguf).
+    """
+    dep_path = ROOT / "models-deprecated.txt"
+    deprecated = set()
+    for raw in dep_path.read_text(encoding="utf-8").splitlines():
+        stripped = raw.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        subdir, filename = raw.split("\t")
+        deprecated.add((subdir, filename))
+
+    manifests_dir = ROOT / "manifests"
+    collisions = []
+    for profile in EXPECTED_PROFILES:
+        path = manifests_dir / f"{profile}.txt"
+        for raw in path.read_text(encoding="utf-8").splitlines():
+            stripped = raw.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            subdir, filename, _ = raw.split("\t")
+            if (subdir, filename) in deprecated:
+                collisions.append((profile, subdir, filename))
+
+    assert not collisions, f"Active manifest entries collide with models-deprecated.txt: {collisions}"
+
+
 def test_active_profiles_default_and_aliases():
     assert worker.active_profiles() == ["core", "mmh3"]
     assert worker.active_profiles("core,qwen-all") == ["core", "qwen21", "krea2", "pimpmypony"]

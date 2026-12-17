@@ -61,14 +61,16 @@ RUN mkdir -p /opt/comfyui-baked/models/{vae,vae_approx,diffusion_models,unet,tex
 COPY handler.py /opt/serverless/handler.py
 COPY pod_server.py /opt/serverless/pod_server.py
 COPY patch_upscaler_aspect.py /opt/serverless/patch_upscaler_aspect.py
+COPY patch_qwenvl_gguf_models.py /opt/serverless/patch_qwenvl_gguf_models.py
 COPY serverless-entrypoint.sh /opt/serverless/entrypoint.sh
 COPY populate-volume.sh /opt/serverless/populate-volume.sh
 COPY update-models.sh /opt/serverless/update-models.sh
 COPY manifests /opt/serverless/manifests
 COPY models-deprecated.txt /opt/serverless/models-deprecated.txt
-RUN sed -i 's/\r$//' /opt/serverless/entrypoint.sh /opt/serverless/populate-volume.sh /opt/serverless/update-models.sh /opt/serverless/patch_upscaler_aspect.py /opt/serverless/manifests/*.txt /opt/serverless/models-deprecated.txt && \
+RUN sed -i 's/\r$//' /opt/serverless/entrypoint.sh /opt/serverless/populate-volume.sh /opt/serverless/update-models.sh /opt/serverless/patch_upscaler_aspect.py /opt/serverless/patch_qwenvl_gguf_models.py /opt/serverless/manifests/*.txt /opt/serverless/models-deprecated.txt && \
     chmod +x /opt/serverless/entrypoint.sh /opt/serverless/populate-volume.sh /opt/serverless/update-models.sh && \
-    python3 /opt/serverless/patch_upscaler_aspect.py /opt/comfyui-baked/custom_nodes/ComfyUI-Upscaler-TensorRT-Auto/utilities.py
+    python3 /opt/serverless/patch_upscaler_aspect.py /opt/comfyui-baked/custom_nodes/ComfyUI-Upscaler-TensorRT-Auto/utilities.py && \
+    python3 /opt/serverless/patch_qwenvl_gguf_models.py /opt/comfyui-baked/custom_nodes/ComfyUI-QwenVL-Mod/gguf_models.json
 
 ARG MODEL_PROFILES="core,mmh3"
 
