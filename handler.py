@@ -26,7 +26,9 @@ from typing import Any
 API_VERSION = 2
 CAPABILITIES = ("v2_only", "media_targets", "object_info")
 
-COMFY_DIR = os.environ.get("COMFYUI_DIR", "/workspace/runpod-slim/ComfyUI")
+COMFY_DIR = os.environ.get("COMFYUI_DIR", "/opt/comfyui-baked")
+COMFY_LOG_PATH = os.environ.get("COMFY_LOG_PATH", "/tmp/comfy.log")
+VOLUME_READ_ONLY = os.environ.get("VOLUME_READ_ONLY", "true").strip().lower() in ("1", "true", "yes", "on")
 COMFY_LISTEN = os.environ.get("COMFYUI_LISTEN", "127.0.0.1")
 COMFY_PORT = os.environ.get("COMFYUI_PORT", "8188")
 COMFY_URL = f"http://127.0.0.1:{COMFY_PORT}"
@@ -98,7 +100,7 @@ def _boot_comfy():
         "--disable-auto-launch",
         "--enable-triton-backend",
     ] + os.environ.get("COMFYUI_EXTRA_ARGS", "").split()
-    comfy_log = open("/workspace/comfy.log", "ab", buffering=0)
+    comfy_log = open(COMFY_LOG_PATH, "ab", buffering=0)
     proc = subprocess.Popen(cmd, cwd=COMFY_DIR, stdout=comfy_log, stderr=subprocess.STDOUT)
     deadline = time.time() + 600
     while time.time() < deadline:
@@ -148,7 +150,7 @@ def _boot_in_bg() -> None:
 async def _ensure_comfy() -> None:
     await asyncio.to_thread(_BOOT_DONE.wait)
     if _BOOT_ERR is not None:
-        raise RuntimeError(f"ComfyUI failed to boot: {_BOOT_ERR} (see /workspace/comfy.log)")
+        raise RuntimeError(f"ComfyUI failed to boot: {_BOOT_ERR} (see {COMFY_LOG_PATH})")
 
 
 def _media_bytes(value: Any) -> bytes:
@@ -464,15 +466,34 @@ def _s3_cfg(job: dict[str, Any]) -> dict[str, str] | None:
 def _s3_client(cfg: dict[str, str]):
     import boto3
     from botocore.config import Config
-    host = urllib.parse.urlparse(cfg["endpointUrl"]).netloc
-    region = cfg.get("region") or host.split(".", 1)[0].removeprefix("s3api-") or "us-east-1"
+    host = urllib.parse.urlparse(cfg["endpointUrl"]).netloc.lower()
+    region = cfg.get("region")
+    if not region:
+        if host.endswith(".r2.cloudflarestorage.com"):
+            region = "auto"
+        elif host.startswith("s3api-"):
+            region = host.split(".", 1)[0].removeprefix("s3api-") or "us-east-1"
+        else:
+            region = "us-east-1"
+    cfg_kwargs: dict[str, Any] = {
+        "signature_version": "s3v4",
+        "s3": {"addressing_style": "path"},
+    }
+    try:
+        botocore_cfg = Config(
+            **cfg_kwargs,
+            request_checksum_calculation="when_required",
+            response_checksum_validation="when_required",
+        )
+    except TypeError:
+        botocore_cfg = Config(**cfg_kwargs)
     return boto3.client(
         "s3",
         endpoint_url=cfg["endpointUrl"],
         aws_access_key_id=cfg["accessId"],
         aws_secret_access_key=cfg["accessSecret"],
         region_name=region,
-        config=Config(s3={"addressing_style": "path"}),
+        config=botocore_cfg,
     )
 
 
@@ -518,7 +539,13 @@ def _emit_file(filename: str, data: bytes, job: dict[str, Any], inline_used: lis
     return {"filename": filename, "b64": base64.b64encode(data).decode()}
 
 
-def _prune_volume_outputs(max_age_s: int = 86400) -> None:
+def _prune_volume_outputs(max_age_s: int = 86400, s3_cfg: dict[str, str] | None = None) -> None:
+    if VOLUME_READ_ONLY:
+        return
+    if s3_cfg and s3_cfg.get("endpointUrl"):
+        host = urllib.parse.urlparse(s3_cfg["endpointUrl"]).netloc.lower()
+        if host and not host.endswith(".runpod.io"):
+            return
     root = Path(VOL_ROOT) / S3_PREFIX
     cutoff = time.time() - max_age_s
     try:
@@ -583,6 +610,8 @@ def health_payload() -> dict[str, Any]:
         "comfyui_error": str(_BOOT_ERR) if _BOOT_ERR else None,
         "volume_root": VOL_ROOT,
         "volume_mounted": os.path.isdir(VOL_ROOT),
+        "volume_read_only": VOLUME_READ_ONLY,
+        "comfy_log_path": COMFY_LOG_PATH,
         "s3_env_configured": bool(_s3_env_cfg()),
         "prep": _read_prep_status(),
     }
@@ -799,7 +828,7 @@ async def handler(job: dict[str, Any]) -> dict[str, Any]:
     await _ensure_comfy()
     object_info = await _get_cached_object_info()
     _preflight_validate(raw_graph, object_info, check_models=False)
-    _prune_volume_outputs()
+    _prune_volume_outputs(s3_cfg=_s3_cfg(job))
     prompt = await asyncio.to_thread(_patch_v2, raw_graph, inputs)
     prompt = _apply_node_params(prompt, inputs.get("params"))
     try:

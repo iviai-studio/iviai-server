@@ -80,7 +80,10 @@ RUN sed -i 's/\r$//' /opt/serverless/entrypoint.sh /opt/serverless/populate-volu
 
 ARG MODEL_PROFILES="core,mmh3"
 
-ENV COMFYUI_DIR="/workspace/runpod-slim/ComfyUI" \
+ENV COMFYUI_DIR="/opt/comfyui-baked" \
+    COMFY_LOG_PATH="/tmp/comfy.log" \
+    VOLUME_READ_ONLY="true" \
+    VOLUME_AUTOPOPULATE="false" \
     JOB_TIMEOUT_S="1800" \
     VENV_SUFFIX="cu130" \
     RUN_MODE="auto" \

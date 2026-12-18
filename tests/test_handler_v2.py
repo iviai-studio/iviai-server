@@ -474,3 +474,89 @@ def test_handler_syncs_pixaroma_seed_state_after_params_and_clamping():
     node_548 = queued_prompts[0]["548"]["inputs"]
     assert 1 <= node_548["seed"] <= 4294967295
     assert json.loads(node_548["SeedState"])["runSeed"] == node_548["seed"]
+
+
+def test_s3_client_cloudflare_r2_and_runpod_s3():
+    import types
+
+    calls = []
+
+    class FakeConfig:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+
+    class FakeBoto3:
+        @staticmethod
+        def client(service, **kwargs):
+            calls.append((service, kwargs))
+            return "fake-client"
+
+    fake_botocore_config = types.ModuleType("botocore.config")
+    fake_botocore_config.Config = FakeConfig
+    fake_botocore = types.ModuleType("botocore")
+    fake_botocore.config = fake_botocore_config
+
+    with patch.dict(sys.modules, {
+        "boto3": FakeBoto3,
+        "botocore": fake_botocore,
+        "botocore.config": fake_botocore_config,
+    }):
+        r2_res = worker._s3_client({
+            "endpointUrl": "https://abc123.r2.cloudflarestorage.com",
+            "accessId": "ak",
+            "accessSecret": "sk",
+            "bucketName": "forgehub-temp",
+        })
+        assert r2_res == "fake-client"
+        assert calls[-1][1]["region_name"] == "auto"
+        cfg_kwargs = calls[-1][1]["config"].kwargs
+        assert cfg_kwargs["signature_version"] == "s3v4"
+        assert cfg_kwargs["s3"] == {"addressing_style": "path"}
+        assert cfg_kwargs["request_checksum_calculation"] == "when_required"
+        assert cfg_kwargs["response_checksum_validation"] == "when_required"
+
+        rp_res = worker._s3_client({
+            "endpointUrl": "https://s3api-us-ne-1.runpod.io/",
+            "accessId": "ak2",
+            "accessSecret": "sk2",
+            "bucketName": "vol123",
+        })
+        assert rp_res == "fake-client"
+        assert calls[-1][1]["region_name"] == "us-ne-1"
+
+
+def test_prune_volume_outputs_respects_readonly_and_external_s3(tmp_path):
+    import os
+
+    outputs_root = tmp_path / worker.S3_PREFIX
+    stale_dir = outputs_root / "old_job"
+    stale_dir.mkdir(parents=True)
+    old_ts = 1000.0
+    os.utime(stale_dir, (old_ts, old_ts))
+
+    with patch.object(worker, "VOL_ROOT", str(tmp_path)):
+        with patch.object(worker, "VOLUME_READ_ONLY", True):
+            worker._prune_volume_outputs(max_age_s=60, s3_cfg={"endpointUrl": "https://s3api-us-ne-1.runpod.io/"})
+            assert stale_dir.exists()
+
+        with patch.object(worker, "VOLUME_READ_ONLY", False):
+            worker._prune_volume_outputs(max_age_s=60, s3_cfg={"endpointUrl": "https://abc123.r2.cloudflarestorage.com"})
+            assert stale_dir.exists()
+
+            worker._prune_volume_outputs(max_age_s=60, s3_cfg={"endpointUrl": "https://s3api-us-ne-1.runpod.io/"})
+            assert not stale_dir.exists()
+
+
+def test_health_payload_exposes_volume_read_only_and_comfy_log_path():
+    res = worker.health_payload()
+    assert "volume_read_only" in res
+    assert isinstance(res["volume_read_only"], bool)
+    assert res["comfy_log_path"] == worker.COMFY_LOG_PATH
+
+
+def test_pod_server_files_dir_defaults_to_tmp(monkeypatch):
+    import importlib
+
+    monkeypatch.delenv("POD_FILES_DIR", raising=False)
+    reloaded = importlib.reload(pod_server)
+    assert str(reloaded.POD_FILES_DIR).replace("\\", "/") == "/tmp/pod_outputs"

@@ -102,3 +102,13 @@
   2. Store `# Estimated storage: <GiB> GiB (<GB> GB) — <N> files (verified YYYY-MM-DD)` in each `manifests/*.txt` header (ignored by `populate-volume.sh` and `test_manifests.py`) and keep `README.md` profile estimates synchronized.
   3. Enforce this workflow via the `manifest-storage-sync` project skill (`.agents/skills/manifest-storage-sync/SKILL.md`, mirrored at workspace root for parent-folder discovery).
 - **Consequences:** Operators get verified storage requirements per profile (`core`: 16.78 GiB, `mmh3`: 84.37 GiB, `qwen21`: 17.69 GiB, `krea2`: 20.71 GiB, `pimpmypony`: 13.14 GiB, `ltx25`: 43.36 GiB; 191.13 GiB / 205.22 GB deduplicated across all 38 unique files) without downloading weights, and future manifest edits automatically trigger header/doc updates.
+
+## ADR-014: Unified Application-Level Read-Only Volume Mode & Cloudflare R2 Compatibility
+- **Date:** 2026-12-18
+- **Status:** Accepted
+- **Context:** RunPod Global Volumes provide region-independent GPU availability and a 100 GB free tier, but do not expose a native RunPod S3 API for >10 MB output offload, and RunPod containers lack `CAP_SYS_ADMIN` (preventing `mount -o remount,ro`) and have no `:ro` mount toggle.
+- **Decision:**
+  1. Enforce strict application-level read-only by default (`VOLUME_READ_ONLY=true`, `VOLUME_AUTOPOPULATE=false`) for both Serverless and Pod modes: run ComfyUI from `/opt/comfyui-baked`, log to `/tmp/comfy.log`, store Pod outputs in `/tmp/pod_outputs`, keep `tensorrt`/`onnx` on local container disk, and skip all writes to `${VOL_ROOT}`.
+  2. Perform model population/updates via a low-cost RunPod CPU Pod running `/opt/serverless/update-models.sh --profiles ...`.
+  3. Update `_s3_client()` in `handler.py` to support Cloudflare R2 (`s3v4`, `region_name="auto"` for `*.r2.cloudflarestorage.com`, `when_required` checksums) while preserving full compatibility with `s3api-<dc>.runpod.io`.
+- **Consequences:** Global Volumes work safely in both Serverless and Pod modes with zero volume writes, and operators can still opt into legacy writable volumes on Pods via `VOLUME_READ_ONLY=false`.

@@ -22,15 +22,20 @@ if [ -z "${VOL_ROOT:-}" ]; then
 fi
 export VOL_ROOT
 
-if [ "$MODE" = "pod" ] && [ "${COMFYUI_DIR:-/workspace/runpod-slim/ComfyUI}" = "/workspace/runpod-slim/ComfyUI" ] && [ "$VOL_ROOT" = "/workspace" ]; then
-    COMFYUI_DIR="/opt/comfyui-baked"
-else
-    COMFYUI_DIR="${COMFYUI_DIR:-/workspace/runpod-slim/ComfyUI}"
-fi
+VOLUME_READ_ONLY="${VOLUME_READ_ONLY:-true}"
+export VOLUME_READ_ONLY
+_is_truthy() {
+    case "$(printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]')" in
+        1|true|yes|on) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+COMFYUI_DIR="${COMFYUI_DIR:-/opt/comfyui-baked}"
 export COMFYUI_DIR
 export PATH="${COMFYUI_DIR}/.venv-${VENV_SUFFIX:-cu130}/bin:$PATH"
 
-echo "entrypoint: mode=${MODE} vol_root=${VOL_ROOT} comfy_dir=${COMFYUI_DIR} profiles=${MODEL_PROFILES:-core,mmh3}"
+echo "entrypoint: mode=${MODE} vol_root=${VOL_ROOT} comfy_dir=${COMFYUI_DIR} volume_read_only=${VOLUME_READ_ONLY} profiles=${MODEL_PROFILES:-core,mmh3}"
 
 export PREP_DONE="${PREP_DONE:-/tmp/comfy-prep.done}"
 export PREP_STATUS="${PREP_STATUS:-/tmp/comfy-prep.status.json}"
@@ -76,7 +81,7 @@ runpod_volume:
   upscale_models: upscale_models
 YAML
 
-    if [ -d "$VOL_ROOT" ]; then
+    if ! _is_truthy "$VOLUME_READ_ONLY" && [ -d "$VOL_ROOT" ]; then
         cp -f --no-preserve=timestamps,ownership /opt/serverless/update-models.sh "${VOL_ROOT}/update-models.sh" 2>/dev/null || true
         cp -f --no-preserve=timestamps,ownership /opt/serverless/models-deprecated.txt "${VOL_ROOT}/models-deprecated.txt" 2>/dev/null || true
         mkdir -p "${VOL_ROOT}/manifests" 2>/dev/null || true
@@ -84,13 +89,17 @@ YAML
         chmod +x "${VOL_ROOT}/update-models.sh" 2>/dev/null || true
     fi
 
-    if [ "${VOLUME_AUTOPOPULATE:-true}" = "true" ]; then
+    if _is_truthy "$VOLUME_READ_ONLY"; then
+        printf '{"status":"readonly","vol_root":"%s","error":null}\n' "$VOL_ROOT" > "$PREP_STATUS" 2>/dev/null || true
+    elif _is_truthy "${VOLUME_AUTOPOPULATE:-false}"; then
         /opt/serverless/populate-volume.sh || echo "entrypoint: volume populate failed — jobs may error on missing models" >&2
     else
         printf '{"status":"disabled","vol_root":"%s","error":null}\n' "$VOL_ROOT" > "$PREP_STATUS" 2>/dev/null || true
     fi
 
-    if [ -d "$VOL_ROOT" ]; then
+    if _is_truthy "$VOLUME_READ_ONLY"; then
+        mkdir -p "$COMFYUI_DIR/models/tensorrt" "$COMFYUI_DIR/models/onnx"
+    elif [ -d "$VOL_ROOT" ]; then
         mkdir -p "${VOL_ROOT}/models/tensorrt" "${VOL_ROOT}/models/onnx" "$COMFYUI_DIR/models"
         for sub in tensorrt onnx; do
             dest="$COMFYUI_DIR/models/$sub"

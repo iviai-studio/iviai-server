@@ -21,7 +21,10 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/BUSINESS.md](docs/BUSINE
 4. **Environment variables:**
    - `POD_API_KEY` (recommended): Bearer token for `/run`, `/runsync`, `/status/{id}`, `/cancel/{id}`, `/object_info`.
    - `MODEL_PROFILES` (default `core,mmh3`): comma-separated profiles from `manifests/`.
-   - `VOLUME_AUTOPOPULATE` (`true` by default; set `false` once volume is populated).
+   - `VOLUME_READ_ONLY` (`true` by default; runs ComfyUI from `/opt/comfyui-baked`, writes logs/temp outputs to `/tmp`, and skips all writes to `/runpod-volume` or `/workspace` — required for Global Volumes).
+   - `VOLUME_AUTOPOPULATE` (`false` by default; only runs when `VOLUME_READ_ONLY=false`).
+   - **Model maintenance:** deploy a temporary RunPod **CPU Pod** with the Global/Network Volume attached and run `bash /opt/serverless/update-models.sh --profiles <profiles>`.
+   - **Cloudflare R2 (Serverless large-file offload):** configure `S3_ENDPOINT_URL`, `S3_BUCKET_NAME`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, and `S3_REGION=auto` (or pass `s3Config` from ForgeHub).
 
 ## Deploy as RunPod Serverless
 
