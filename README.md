@@ -11,7 +11,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/BUSINESS.md](docs/BUSINE
 - **Introspection:**
   - `action: "health"` / `GET /health` → returns `api_version: 2`, `capabilities`, and active `profiles`.
   - `action: "object_info"` / `GET /object_info` (or `GET /object_info/{node_class}`) → proxies ComfyUI `/object_info`.
-- **Model Profiles:** Controlled via `MODEL_PROFILES` (default `core,mmh3`), reading `manifests/<profile>.txt`. Available profiles: `core` (~16.8 GiB), `mmh3` (~84.4 GiB), `qwen21` (~17.7 GiB), `krea2` (~20.7 GiB), `pimpmypony` (~13.1 GiB), `ltx25` (~43.4 GiB), plus shortcut `qwen-all` (`qwen21,krea2,pimpmypony`, ~51.5 GiB).
+- **Model Profiles:** Controlled via `MODEL_PROFILES` (default `core,mmh3`), reading `manifests/<profile>.txt`. Available profiles: `core` (~16.8 GiB), `mmh3` (~84.7 GiB), `qwen21` (~17.7 GiB), `krea2` (~20.7 GiB), `pimpmypony` (~13.1 GiB), `ltx25` (~43.4 GiB), plus shortcut `qwen-all` (`qwen21,krea2,pimpmypony`, ~51.5 GiB).
 
 ## Deploy as a RunPod Pod
 

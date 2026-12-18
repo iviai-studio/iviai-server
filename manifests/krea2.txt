@@ -1,6 +1,6 @@
 # Krea 2 models manifest for runpod-forgehub (edit + T2I on Qwen-Image base).
 # Format (tab-separated): <models subdir>	<filename>	<URL>
-# Estimated storage: 20.71 GiB (22.24 GB) — 5 files (verified 2026-12-17)
+# Estimated storage: 20.71 GiB (22.24 GB) — 5 files (verified 2026-12-18)
 #
 # ── DiT: official Comfy-Org Turbo INT8 ConvRot ──
 diffusion_models	krea2_turbo_int8_convrot.safetensors	https://huggingface.co/Comfy-Org/Krea-2/resolve/main/diffusion_models/krea2_turbo_int8_convrot.safetensors

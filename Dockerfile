@@ -33,6 +33,12 @@ RUN echo "nodes bust: ${NODES_BUST}" && dl() { \
     dl lbouaraba comfyui-krea2edit main comfyui-krea2edit && \
     rm -rf /opt/comfyui-baked/custom_nodes/*/.git
 
+# Custom nodes — MiniMax H3 Two-Pass (2D Latent Upscaler + FilmGrainLTXV; no extra pip requirements)
+RUN cd /opt/comfyui-baked/custom_nodes && \
+    git clone --depth 1 --branch main "https://github.com/LBH-123-AI/Comfyui_Minimax_h3_latent_Upscaler.git" "/opt/comfyui-baked/custom_nodes/Comfyui_Minimax_h3_latent_Upscaler" && \
+    git clone --depth 1 --branch main "https://github.com/boobkake22/ComfyUI-FilmGrainLTXV.git" "/opt/comfyui-baked/custom_nodes/ComfyUI-FilmGrainLTXV" && \
+    rm -rf /opt/comfyui-baked/custom_nodes/Comfyui_Minimax_h3_latent_Upscaler/.git /opt/comfyui-baked/custom_nodes/ComfyUI-FilmGrainLTXV/.git
+
 # ──────────────────────────────────────────────────────────────────────────────
 # Requirements + RunPod serverless SDK
 # ──────────────────────────────────────────────────────────────────────────────

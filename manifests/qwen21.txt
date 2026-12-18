@@ -1,6 +1,6 @@
 # Qwen Image 2.1 models manifest for runpod-forgehub.
 # Format (tab-separated): <models subdir>	<filename>	<URL>
-# Estimated storage: 17.69 GiB (18.99 GB) — 4 files (verified 2026-12-17)
+# Estimated storage: 17.69 GiB (18.99 GB) — 4 files (verified 2026-12-18)
 #
 # ── DiT: official Comfy-Org INT8 ConvRot ──
 diffusion_models	qwen_image_2.1_turbo_int8_convrot.safetensors	https://huggingface.co/Comfy-Org/Qwen-Image-2.1/resolve/main/diffusion_models/qwen_image_2.1_turbo_int8_convrot.safetensors
