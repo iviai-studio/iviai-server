@@ -1,0 +1,4 @@
+
+export MANIFEST_BRANCH=feat/qwen38-27b-heretic-rvn
+
+bash -c '({ command -v curl >/dev/null 2>&1 || (apt-get update -qq && apt-get install -y -qq --no-install-recommends curl ca-certificates); TOK="${GITHUB_TOKEN:-${GH_TOKEN:-}}"; HDR=(); if [ -n "$TOK" ]; then HDR=(-H "Authorization: Bearer $TOK"); fi; if [ ! -s /workspace/update-models.sh ]; then curl -fsSL "${HDR[@]}" https://raw.githubusercontent.com/marcoscmonteiro/runpod-forgehub/refs/heads/feat/qwen38-27b-heretic-rvn/update-models.sh -o /workspace/update-models.sh.tmp && mv -f /workspace/update-models.sh.tmp /workspace/update-models.sh; fi; chmod +x /workspace/update-models.sh && bash /workspace/update-models.sh --profiles core ----self-update --prune-models --clean-cache --clean-outputs --older-than 7; } 2>&1 | tee -a /workspace/update-models.log) & if [ -x /start.sh ]; then exec /start.sh; else exec sleep infinity; fi'

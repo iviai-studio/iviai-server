@@ -1,5 +1,11 @@
 # Backlog
 
+- **[P1] Unified Read-Only Volume Mode (Global Volumes) & Cloudflare R2 `boto3` Compatibility (Phase 1 of cross-repo plan):** Full cross-repo spec in `../ForgeHub/docs/RUNPOD_SERVERLESS_GLOBAL_VOLUME_PLAN.md`. Scope in `runpod-forgehub`:
+  - `Dockerfile`: default `COMFYUI_DIR="/opt/comfyui-baked"`, `COMFY_LOG_PATH="/tmp/comfy.log"`, `VOLUME_READ_ONLY="true"`, `VOLUME_AUTOPOPULATE="false"`.
+  - `serverless-entrypoint.sh`: run directly from `/opt/comfyui-baked` in both Serverless and Pod modes; when `VOLUME_READ_ONLY=true`, skip copying scripts/manifests to `${VOL_ROOT}`, skip `populate-volume.sh` (write `status: "readonly"` to `PREP_STATUS`), and keep `models/tensorrt` & `models/onnx` on local container disk (CPU Pod handles `/opt/serverless/update-models.sh`).
+  - `handler.py`: move ComfyUI log to `COMFY_LOG_PATH` (`/tmp/comfy.log`), skip `_prune_volume_outputs()` when `VOLUME_READ_ONLY=True` or external S3 is active, expose `volume_read_only` in `health_payload()`, and update `_s3_client()` for Cloudflare R2 (`signature_version="s3v4"`, `region_name="auto"` for `*.r2.cloudflarestorage.com`, `request_checksum_calculation="when_required"` / `response_checksum_validation="when_required"` with `TypeError` fallback).
+  - `pod_server.py`: default `POD_FILES_DIR` to `/tmp/pod_outputs` instead of `${VOL_ROOT}/pod_outputs`.
+  - Unit tests in `tests/test_handler_v2.py` + `README.md` / `docs/DECISIONS.md` updates.
 - **Additional model profiles:** Add future ComfyUI model family manifests under `manifests/` as new `huchukato/runpod-*` stacks are onboarded (`ltx25`, `qwen21`, `krea2`, and `pimpmypony` are now included).
 - **ForgeHub Phase A integration (Deliveries 3 & 4):** Wire `workflow_v1_transpiler.py` and Workflow Studio UX guardrails in `ForgeHub` so cloned V1 workflows target `runpod-forgehub` natively.
 - **Live RunPod Pod & Serverless E2E verification:** Trigger `.github/workflows/docker-publish.yml` to verify dual-publish to Docker Hub (`marcoscmonteiro/runpod-forgehub:pod`, confirming public visibility on Docker Hub) and GHCR (`ghcr.io/marcoscmonteiro/runpod-forgehub:pod`), then run an end-to-end smoke test (health, `/object_info`, and a V2 `prompt_graph` job) on a live GPU Pod.
