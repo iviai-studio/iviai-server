@@ -5,8 +5,13 @@
 # Usage (inside an Ubuntu CPU Pod):
 #   bash pod-script-load-models.sh [OPTIONS]
 #
-# One-liner from GitHub (replace <branch> if not using main):
-#   curl -fsSL https://raw.githubusercontent.com/marcoscmonteiro/runpod-forgehub/main/pod-script-load-models.sh | bash -s -- --branch main --profiles core,mmh3
+# 1) Interactive SSH (survives SSH disconnect via --detach):
+#   curl -fsSL https://raw.githubusercontent.com/marcoscmonteiro/runpod-forgehub/main/pod-script-load-models.sh \
+#     | bash -s -- --branch main --profiles core,mmh3 --detach
+#   tail -f /tmp/update-models.log
+#
+# 2) RunPod Pod "Container Start Command" (auto-terminates Pod when done; requires RUNPOD_API_KEY env):
+#   bash -c 'curl -fsSL https://raw.githubusercontent.com/marcoscmonteiro/runpod-forgehub/main/pod-script-load-models.sh | bash -s -- --branch main --profiles core,mmh3 --background --terminate-pod'
 #
 # Env:
 #   MANIFEST_REPO    GitHub repo (default: marcoscmonteiro/runpod-forgehub)
@@ -14,6 +19,8 @@
 #   MODEL_PROFILES   Comma-separated profile list (default: core,mmh3)
 #   VOL_ROOT         Volume mount path (auto: /runpod-volume if present, else /workspace)
 #   LOG_FILE         Log file path (default: /tmp/update-models.log)
+#   POD_ACTION       Post-sync Pod action: "" | "stop" | "terminate" (default: "")
+#   RUNPOD_API_KEY   Required for --stop-pod / --terminate-pod (unless runpodctl is installed)
 #   HF_TOKEN         Optional Hugging Face token
 #   GITHUB_TOKEN     Optional GitHub token (or GH_TOKEN)
 set -euo pipefail
@@ -23,7 +30,9 @@ MANIFEST_BRANCH="${MANIFEST_BRANCH:-main}"
 MODEL_PROFILES="${MODEL_PROFILES:-core,mmh3}"
 VOL_ROOT="${VOL_ROOT:-}"
 LOG_FILE="${LOG_FILE:-/tmp/update-models.log}"
+POD_ACTION="${POD_ACTION:-}"
 BACKGROUND=0
+DETACH=0
 EXTRA_ARGS=()
 
 usage() {
@@ -36,7 +45,10 @@ Options:
   --profiles <csv>         Comma-separated model profiles (default: core,mmh3)
   --vol-root <path>        Override volume mount path (default: /runpod-volume or /workspace)
   --log-file <path>        Log file path (default: /tmp/update-models.log)
+  --detach                 Run detached with nohup (survives SSH disconnect) and print PID
   --background             Run sync in background and exec /start.sh (or sleep infinity)
+  --stop-pod               Stop the current RunPod Pod (RUNPOD_POD_ID) after sync succeeds
+  --terminate-pod          Terminate the current RunPod Pod (RUNPOD_POD_ID) after sync succeeds
 
 Pass-through options for update-models.sh:
   --dry-run                Show what would be downloaded, updated, or removed
@@ -73,8 +85,17 @@ while [ $# -gt 0 ]; do
             shift
             LOG_FILE="${1:-$LOG_FILE}"
             ;;
+        --detach)
+            DETACH=1
+            ;;
         --background)
             BACKGROUND=1
+            ;;
+        --stop-pod)
+            POD_ACTION="stop"
+            ;;
+        --terminate-pod)
+            POD_ACTION="terminate"
             ;;
         --dry-run|--missing-only|--prune-models|--clean-cache|--clean-outputs|--no-gc|--no-install)
             EXTRA_ARGS+=("$1")
@@ -121,6 +142,40 @@ ensure_curl() {
     "${sudo_cmd[@]}" env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends curl ca-certificates
 }
 
+shutdown_pod() {
+    local action="$1"
+    local pod_id="${RUNPOD_POD_ID:-}"
+    if [ -z "$pod_id" ]; then
+        echo "warning: RUNPOD_POD_ID is not set; skipping Pod ${action}." >&2
+        return 0
+    fi
+    echo "=== pod-script-load-models: ${action} pod ${pod_id} ==="
+    if command -v runpodctl >/dev/null 2>&1; then
+        if [ "$action" = "terminate" ]; then
+            runpodctl remove pod "$pod_id"
+        else
+            runpodctl stop pod "$pod_id"
+        fi
+        return 0
+    fi
+    local api_key="${RUNPOD_API_KEY:-}"
+    if [ -z "$api_key" ]; then
+        echo "warning: neither runpodctl nor RUNPOD_API_KEY is available; cannot ${action} Pod ${pod_id}." >&2
+        return 1
+    fi
+    local query=""
+    if [ "$action" = "terminate" ]; then
+        query="mutation { podTerminate(input: { podId: \\\"${pod_id}\\\" }) }"
+    else
+        query="mutation { podStop(input: { podId: \\\"${pod_id}\\\" }) { id desiredStatus } }"
+    fi
+    curl -fsSL -X POST "https://api.runpod.io/graphql" \
+        -H "Authorization: Bearer ${api_key}" \
+        -H "Content-Type: application/json" \
+        -d "{\"query\":\"${query}\"}" >/dev/null
+    echo "Pod ${pod_id} ${action} request sent."
+}
+
 run_sync() {
     ensure_curl
 
@@ -134,23 +189,57 @@ run_sync() {
     local tmp_script="/tmp/update-models.sh"
 
     echo "=== pod-script-load-models ==="
-    echo "repo=${MANIFEST_REPO} branch=${MANIFEST_BRANCH} profiles=${MODEL_PROFILES} vol_root=${VOL_ROOT} log=${LOG_FILE}"
+    echo "repo=${MANIFEST_REPO} branch=${MANIFEST_BRANCH} profiles=${MODEL_PROFILES} vol_root=${VOL_ROOT} log=${LOG_FILE} pod_action=${POD_ACTION:-none}"
 
     curl -fsSL "${hdr[@]}" "$script_url" -o "${tmp_script}.tmp"
     mv -f "${tmp_script}.tmp" "$tmp_script"
     chmod +x "$tmp_script"
 
     export MANIFEST_REPO MANIFEST_BRANCH MODEL_PROFILES VOL_ROOT
-    bash "$tmp_script" \
-        --repo "$MANIFEST_REPO" \
-        --branch "$MANIFEST_BRANCH" \
-        --profiles "$MODEL_PROFILES" \
-        --vol-root "$VOL_ROOT" \
-        "${EXTRA_ARGS[@]}" 2>&1 | tee -a "$LOG_FILE"
+    if [ "$DETACH" -eq 1 ] || [ "$BACKGROUND" -eq 1 ]; then
+        bash "$tmp_script" \
+            --repo "$MANIFEST_REPO" \
+            --branch "$MANIFEST_BRANCH" \
+            --profiles "$MODEL_PROFILES" \
+            --vol-root "$VOL_ROOT" \
+            "${EXTRA_ARGS[@]}" >>"$LOG_FILE" 2>&1
+    else
+        bash "$tmp_script" \
+            --repo "$MANIFEST_REPO" \
+            --branch "$MANIFEST_BRANCH" \
+            --profiles "$MODEL_PROFILES" \
+            --vol-root "$VOL_ROOT" \
+            "${EXTRA_ARGS[@]}" 2>&1 | tee -a "$LOG_FILE"
+    fi
+
+    if [ -n "$POD_ACTION" ]; then
+        shutdown_pod "$POD_ACTION"
+    fi
 }
 
-if [ "$BACKGROUND" -eq 1 ]; then
-    run_sync &
+if [ "$DETACH" -eq 1 ]; then
+    ensure_curl
+    nohup bash -c '
+        set -euo pipefail
+        '"$(declare -f ensure_curl shutdown_pod run_sync)"'
+        MANIFEST_REPO="$1"
+        MANIFEST_BRANCH="$2"
+        MODEL_PROFILES="$3"
+        VOL_ROOT="$4"
+        LOG_FILE="$5"
+        POD_ACTION="$6"
+        DETACH=1
+        BACKGROUND=0
+        shift 6
+        EXTRA_ARGS=("$@")
+        run_sync
+    ' _ "$MANIFEST_REPO" "$MANIFEST_BRANCH" "$MODEL_PROFILES" "$VOL_ROOT" "$LOG_FILE" "$POD_ACTION" "${EXTRA_ARGS[@]}" </dev/null >>"$LOG_FILE" 2>&1 &
+    PID=$!
+    disown "$PID" 2>/dev/null || true
+    echo "Detached model sync started (PID=${PID})."
+    echo "Monitor with: tail -f ${LOG_FILE}"
+elif [ "$BACKGROUND" -eq 1 ]; then
+    run_sync </dev/null >>"$LOG_FILE" 2>&1 &
     if [ -x /start.sh ]; then
         exec /start.sh
     else

@@ -20,7 +20,7 @@ All notable changes to `runpod-forgehub` are documented in this file.
 - Unit test coverage for `patch_upscaler_aspect.py` in `tests/test_patch_upscaler_aspect.py`.
 
 ### Changed
-- `pod-script-load-models.sh`: rewritten as a standalone Ubuntu CPU Pod bootstrap script for initial model population on Global/Network Volumes with configurable `--branch` (default `main`), `--repo`, `--profiles`, `--vol-root`, automatic `curl`/`ca-certificates` installation, `/tmp` staging/logs (keeping the volume clean), and `--background` support.
+- `pod-script-load-models.sh`: rewritten as a standalone Ubuntu CPU Pod bootstrap script for initial model population on Global/Network Volumes with configurable `--branch` (default `main`), `--repo`, `--profiles`, `--vol-root`, automatic `curl`/`ca-certificates` installation, `/tmp` staging/logs (keeping the volume clean), `--detach` (SSH-resilient `nohup`), `--background`, and `--stop-pod` / `--terminate-pod` (via `runpodctl` or RunPod GraphQL API using `RUNPOD_API_KEY`); documented examples in `README.md`.
 - `Dockerfile` & `serverless-entrypoint.sh`: unified `COMFYUI_DIR="/opt/comfyui-baked"`, `COMFY_LOG_PATH="/tmp/comfy.log"`, `VOLUME_READ_ONLY="true"`, and `VOLUME_AUTOPOPULATE="false"`; when `VOLUME_READ_ONLY=true`, all writes to `${VOL_ROOT}` (script/manifest copies, `populate-volume.sh`, `tensorrt`/`onnx` symlinks) are skipped and `PREP_STATUS` reports `"readonly"`.
 - `pod_server.py`: moved default `POD_FILES_DIR` from `${VOL_ROOT}/pod_outputs` to `/tmp/pod_outputs` for Global Volume compatibility.
 - `handler.py`: `_prune_volume_outputs()` is now a no-op when `VOLUME_READ_ONLY=True` or when S3 endpoint is external (non-`*.runpod.io`).

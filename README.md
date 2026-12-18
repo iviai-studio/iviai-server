@@ -23,7 +23,11 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/BUSINESS.md](docs/BUSINE
    - `MODEL_PROFILES` (default `core,mmh3`): comma-separated profiles from `manifests/`.
    - `VOLUME_READ_ONLY` (`true` by default; runs ComfyUI from `/opt/comfyui-baked`, writes logs/temp outputs to `/tmp`, and skips all writes to `/runpod-volume` or `/workspace` — required for Global Volumes).
    - `VOLUME_AUTOPOPULATE` (`false` by default; only runs when `VOLUME_READ_ONLY=false`).
-   - **Model maintenance:** deploy a temporary RunPod **CPU Pod** with the Global/Network Volume attached and run `bash /opt/serverless/update-models.sh --profiles <profiles>`.
+   - **Model maintenance:** deploy a temporary RunPod **CPU Pod** with the Global/Network Volume attached and run `bash /opt/serverless/update-models.sh --profiles <profiles>`, or use `pod-script-load-models.sh` on a fresh Ubuntu CPU Pod:
+     - **SSH (survives disconnect via `--detach`):**
+       `curl -fsSL https://raw.githubusercontent.com/marcoscmonteiro/runpod-forgehub/main/pod-script-load-models.sh | bash -s -- --branch main --profiles core,mmh3 --detach` (then `tail -f /tmp/update-models.log`).
+     - **Pod Container Start Command (auto-terminates Pod when done; requires `RUNPOD_API_KEY`):**
+       `bash -c 'curl -fsSL https://raw.githubusercontent.com/marcoscmonteiro/runpod-forgehub/main/pod-script-load-models.sh | bash -s -- --branch main --profiles core,mmh3 --background --terminate-pod'`
    - **Cloudflare R2 (Serverless large-file offload):** configure `S3_ENDPOINT_URL`, `S3_BUCKET_NAME`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, and `S3_REGION=auto` (or pass `s3Config` from ForgeHub).
 
 ## Deploy as RunPod Serverless
