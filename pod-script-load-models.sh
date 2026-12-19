@@ -176,7 +176,23 @@ shutdown_pod() {
     echo "Pod ${pod_id} ${action} request sent."
 }
 
+format_duration() {
+    local s="${1:-0}"
+    local h=$((s / 3600))
+    local m=$(((s % 3600) / 60))
+    local sec=$((s % 60))
+    if [ "$h" -gt 0 ]; then
+        printf '%dh %02dm %02ds' "$h" "$m" "$sec"
+    elif [ "$m" -gt 0 ]; then
+        printf '%dm %02ds' "$m" "$sec"
+    else
+        printf '%ds' "$sec"
+    fi
+}
+
 run_sync() {
+    local run_start_ts
+    run_start_ts=$(date +%s)
     ensure_curl
 
     local tok="${GITHUB_TOKEN:-${GH_TOKEN:-}}"
@@ -188,28 +204,46 @@ run_sync() {
     local script_url="https://raw.githubusercontent.com/${MANIFEST_REPO}/${MANIFEST_BRANCH}/update-models.sh"
     local tmp_script="/tmp/update-models.sh"
 
-    echo "=== pod-script-load-models ==="
-    echo "repo=${MANIFEST_REPO} branch=${MANIFEST_BRANCH} profiles=${MODEL_PROFILES} vol_root=${VOL_ROOT} log=${LOG_FILE} pod_action=${POD_ACTION:-none}"
+    local banner="=== pod-script-load-models ===
+repo=${MANIFEST_REPO} branch=${MANIFEST_BRANCH} profiles=${MODEL_PROFILES} vol_root=${VOL_ROOT} log=${LOG_FILE} pod_action=${POD_ACTION:-none}"
+    if [ "$DETACH" -eq 1 ] || [ "$BACKGROUND" -eq 1 ]; then
+        printf '%s\n' "$banner" >>"$LOG_FILE"
+    else
+        printf '%s\n' "$banner" | tee -a "$LOG_FILE"
+    fi
 
     curl -fsSL "${hdr[@]}" "$script_url" -o "${tmp_script}.tmp"
     mv -f "${tmp_script}.tmp" "$tmp_script"
     chmod +x "$tmp_script"
 
     export MANIFEST_REPO MANIFEST_BRANCH MODEL_PROFILES VOL_ROOT
+    local rc=0
     if [ "$DETACH" -eq 1 ] || [ "$BACKGROUND" -eq 1 ]; then
         bash "$tmp_script" \
             --repo "$MANIFEST_REPO" \
             --branch "$MANIFEST_BRANCH" \
             --profiles "$MODEL_PROFILES" \
             --vol-root "$VOL_ROOT" \
-            "${EXTRA_ARGS[@]}" >>"$LOG_FILE" 2>&1
+            "${EXTRA_ARGS[@]}" >>"$LOG_FILE" 2>&1 || rc=$?
     else
         bash "$tmp_script" \
             --repo "$MANIFEST_REPO" \
             --branch "$MANIFEST_BRANCH" \
             --profiles "$MODEL_PROFILES" \
             --vol-root "$VOL_ROOT" \
-            "${EXTRA_ARGS[@]}" 2>&1 | tee -a "$LOG_FILE"
+            "${EXTRA_ARGS[@]}" 2>&1 | tee -a "$LOG_FILE" || rc=$?
+    fi
+
+    local total_elapsed=$(( $(date +%s) - run_start_ts ))
+    local finish_msg="=== pod-script-load-models finished (rc=${rc}) — total elapsed: $(format_duration "$total_elapsed") ==="
+    if [ "$DETACH" -eq 1 ] || [ "$BACKGROUND" -eq 1 ]; then
+        printf '%s\n' "$finish_msg" >>"$LOG_FILE"
+    else
+        printf '%s\n' "$finish_msg" | tee -a "$LOG_FILE"
+    fi
+
+    if [ "$rc" -ne 0 ]; then
+        return "$rc"
     fi
 
     if [ -n "$POD_ACTION" ]; then
@@ -221,7 +255,7 @@ if [ "$DETACH" -eq 1 ]; then
     ensure_curl
     nohup bash -c '
         set -euo pipefail
-        '"$(declare -f ensure_curl shutdown_pod run_sync)"'
+        '"$(declare -f format_duration ensure_curl shutdown_pod run_sync)"'
         MANIFEST_REPO="$1"
         MANIFEST_BRANCH="$2"
         MODEL_PROFILES="$3"

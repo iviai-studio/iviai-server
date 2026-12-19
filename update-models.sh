@@ -12,6 +12,7 @@
 #   MANIFEST_REPO    GitHub repo (default: marcoscmonteiro/runpod-forgehub)
 #   MANIFEST_BRANCH  GitHub branch or tag (default: main)
 set -uo pipefail
+SCRIPT_START_TS=$(date +%s)
 
 REPO="${MANIFEST_REPO:-marcoscmonteiro/runpod-forgehub}"
 BRANCH="${MANIFEST_BRANCH:-main}"
@@ -241,7 +242,8 @@ probe_remote() {
 
 download_model() {
     local url="$1" dest="$2" expected_size="${3:-}"
-    local dir name ok=0
+    local dir name ok=0 dl_start_ts
+    dl_start_ts=$(date +%s)
     dir="$(dirname "$dest")"
     name="$(basename "$dest")"
     mkdir -p "$dir"
@@ -267,18 +269,30 @@ download_model() {
         fi
     fi
     if [ "$ok" = 0 ]; then
-        echo "  FAILED: $name" >&2
+        local dl_elapsed=$(( $(date +%s) - dl_start_ts ))
+        echo "  FAILED: $name (after $(format_duration "$dl_elapsed"))" >&2
         return 1
     fi
     if [ -n "$expected_size" ]; then
         local got_size
         got_size=$(stat -c%s "$dest.tmp" 2>/dev/null || echo 0)
         if [ "$got_size" != "$expected_size" ]; then
-            echo "  FAILED: $name size mismatch (got $got_size, expected $expected_size)" >&2
+            local dl_elapsed=$(( $(date +%s) - dl_start_ts ))
+            echo "  FAILED: $name size mismatch (got $got_size, expected $expected_size, after $(format_duration "$dl_elapsed"))" >&2
             return 1
         fi
     fi
     mv -f "$dest.tmp" "$dest"
+    local dl_elapsed=$(( $(date +%s) - dl_start_ts ))
+    local final_size
+    final_size=$(stat -c%s "$dest" 2>/dev/null || echo 0)
+    if [ "$dl_elapsed" -gt 0 ] && [ "$final_size" -gt 0 ]; then
+        local avg_mbps
+        avg_mbps=$(awk -v b="$final_size" -v s="$dl_elapsed" 'BEGIN { printf "%.2f", (b / 1048576) / s }')
+        echo "  DONE: $name ($(human_bytes "$final_size")) in $(format_duration "$dl_elapsed") [avg ${avg_mbps} MB/s]"
+    else
+        echo "  DONE: $name ($(human_bytes "$final_size")) in $(format_duration "$dl_elapsed")"
+    fi
     return 0
 }
 
@@ -290,9 +304,25 @@ human_bytes() {
     }'
 }
 
+format_duration() {
+    local s="${1:-0}"
+    local h=$((s / 3600))
+    local m=$(((s % 3600) / 60))
+    local sec=$((s % 60))
+    if [ "$h" -gt 0 ]; then
+        printf '%dh %02dm %02ds' "$h" "$m" "$sec"
+    elif [ "$m" -gt 0 ]; then
+        printf '%dm %02ds' "$m" "$sec"
+    else
+        printf '%ds' "$sec"
+    fi
+}
+
 bootstrap_tools
 
 sync_models() {
+    local sync_start_ts
+    sync_start_ts=$(date +%s)
     local manifest_raw="/tmp/runpod-forgehub-manifest-raw.$$.txt"
     local manifest_active="/tmp/runpod-forgehub-manifest.$$.txt"
     : > "$manifest_raw"
@@ -445,7 +475,8 @@ sync_models() {
     fi
 
     rm -f "$manifest_active"
-    echo "── Summary: ok=$c_ok downloaded=$c_dl updated=$c_upd failed=$c_fail ──"
+    local sync_elapsed=$(( $(date +%s) - sync_start_ts ))
+    echo "── Summary: ok=$c_ok downloaded=$c_dl updated=$c_upd failed=$c_fail elapsed=$(format_duration "$sync_elapsed") ──"
     [ "$c_fail" -eq 0 ]
 }
 
@@ -479,4 +510,5 @@ fi
 if [ "$CLEAN_CACHE" = 1 ]; then
     clean_cache
 fi
+echo "=== update-models.sh finished (rc=${rc}) — total elapsed: $(format_duration $(( $(date +%s) - SCRIPT_START_TS ))) ==="
 exit "$rc"
