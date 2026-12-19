@@ -464,6 +464,7 @@ def _format_prompt_error(body: str) -> str | None:
 _SYSTEM_TELEMETRY_CACHE: tuple[float, dict[str, Any]] | None = None
 _PROGRESS_CTX: Any = None
 _PREVIEW_CTX: Any = None
+_LIVE_PREVIEW_CFG_CTX: Any = None
 
 
 def system_telemetry() -> dict[str, Any]:
@@ -694,6 +695,7 @@ async def _queue_and_wait(
 ) -> dict[str, Any]:
     on_progress = on_progress or _PROGRESS_CTX
     preview_reporter = preview_reporter or _PREVIEW_CTX
+    live_preview_cfg = live_preview_cfg or _LIVE_PREVIEW_CFG_CTX
     import aiohttp
 
     client_id = uuid.uuid4().hex
@@ -841,6 +843,85 @@ async def _queue_and_wait(
                                 "nodes_total": nodes_total,
                                 "message": last_step_info["message"],
                             })
+                    elif ev_type == "kj_preview_override":
+                        if preview_reporter is not None:
+                            b64_data = (
+                                data.get("b64")
+                                or data.get("video_b64")
+                                or data.get("image_b64")
+                                or data.get("data")
+                            )
+                            raw_bytes: bytes | None = None
+                            if isinstance(b64_data, str) and b64_data:
+                                try:
+                                    raw_bytes = base64.b64decode(b64_data)
+                                except Exception:
+                                    raw_bytes = None
+                            elif data.get("filename"):
+                                params = urllib.parse.urlencode({
+                                    "filename": data["filename"],
+                                    "subfolder": data.get("subfolder", ""),
+                                    "type": data.get("type", "temp"),
+                                })
+                                try:
+                                    raw_bytes = await asyncio.to_thread(_http, f"/view?{params}", None, 30)
+                                except Exception:
+                                    raw_bytes = None
+                            if raw_bytes:
+                                mime_type = str(data.get("mime_type") or "video/mp4")
+                                media_type = "video" if ("mp4" in mime_type or "webm" in mime_type or data.get("media_type") == "video") else "image"
+                                preview_reporter.submit(
+                                    raw_bytes,
+                                    mime_type=mime_type,
+                                    media_type=media_type,
+                                    meta={
+                                        "stage": "sampling",
+                                        "node_id": current_node_id or None,
+                                        "node_type": current_node_type or None,
+                                        **last_step_info,
+                                    },
+                                )
+                    elif ev_type == "executed":
+                        ex_nid = str(data.get("node") or "")
+                        if ex_nid:
+                            done_nodes.add(ex_nid)
+                        out_obj = data.get("output") if isinstance(data.get("output"), dict) else {}
+                        if out_obj.get("text") and on_progress:
+                            texts_list = out_obj.get("text") or []
+                            if isinstance(texts_list, list) and texts_list:
+                                ex_ct = str((prompt.get(ex_nid) or {}).get("class_type") or "")
+                                label = "Wildcards expanded" if "Wildcard" in ex_ct else "Final prompt"
+                                on_progress({
+                                    "stage": "executing",
+                                    "node_id": ex_nid or None,
+                                    "node_type": ex_ct or None,
+                                    "nodes_done": len(done_nodes),
+                                    "nodes_total": nodes_total,
+                                    "early_texts": {label: str(texts_list[0])},
+                                })
+                        inter_nodes = (live_preview_cfg or {}).get("intermediate_nodes") or []
+                        if preview_reporter is not None and ex_nid and ex_nid in [str(x) for x in inter_nodes]:
+                            for k in ("videos", "gifs", "images"):
+                                items = out_obj.get(k) or []
+                                if items and isinstance(items[0], dict) and items[0].get("filename"):
+                                    item = items[0]
+                                    params = urllib.parse.urlencode({
+                                        "filename": item["filename"],
+                                        "subfolder": item.get("subfolder", ""),
+                                        "type": item.get("type", "output"),
+                                    })
+                                    try:
+                                        raw_bytes = await asyncio.to_thread(_http, f"/view?{params}", None, 30)
+                                        is_vid = k in ("videos", "gifs") or str(item["filename"]).lower().endswith((".mp4", ".webm"))
+                                        preview_reporter.submit(
+                                            raw_bytes,
+                                            mime_type="video/mp4" if is_vid else "image/jpeg",
+                                            media_type="video" if is_vid else "image",
+                                            meta={"stage": "executing", "node_id": ex_nid},
+                                        )
+                                    except Exception:
+                                        pass
+                                    break
                     elif ev_type == "execution_error":
                         exc_msg = data.get("exception_message") or "ComfyUI execution error"
                         raise RuntimeError(f"ComfyUI job failed: {exc_msg}")
@@ -1273,25 +1354,25 @@ async def handler(job: dict[str, Any]) -> dict[str, Any]:
     prompt = _clamp_seed_inputs(prompt, object_info)
     prompt = _sync_pixaroma_seed_state(prompt)
 
-    live_preview_cfg = inputs.get("live_preview") if isinstance(inputs.get("live_preview"), dict) else None
+    raw_lp = inputs.get("live_preview")
+    live_preview_cfg = raw_lp if isinstance(raw_lp, dict) else None
+    lp_disabled = raw_lp is False or (isinstance(live_preview_cfg, dict) and live_preview_cfg.get("enabled") is False)
     prompt = _inject_live_preview(prompt, live_preview_cfg, object_info)
-    preview_reporter = (
-        _PreviewReporter(job, emit_progress)
-        if live_preview_cfg and live_preview_cfg.get("enabled")
-        else None
-    )
+    preview_reporter = None if lp_disabled else _PreviewReporter(job, emit_progress)
 
     print(f"[handler] queuing V2 prompt ({len(prompt)} nodes)", flush=True)
     started = time.time()
-    global _PROGRESS_CTX, _PREVIEW_CTX
-    prev_p, prev_r = _PROGRESS_CTX, _PREVIEW_CTX
+    global _PROGRESS_CTX, _PREVIEW_CTX, _LIVE_PREVIEW_CFG_CTX
+    prev_p, prev_r, prev_c = _PROGRESS_CTX, _PREVIEW_CTX, _LIVE_PREVIEW_CFG_CTX
     _PROGRESS_CTX = emit_progress
     _PREVIEW_CTX = preview_reporter
+    _LIVE_PREVIEW_CFG_CTX = live_preview_cfg
     try:
         history = await _queue_and_wait(prompt)
     finally:
         _PROGRESS_CTX = prev_p
         _PREVIEW_CTX = prev_r
+        _LIVE_PREVIEW_CFG_CTX = prev_c
     if preview_reporter is not None:
         await preview_reporter.drain()
     print(f"[handler] comfy execution took {time.time() - started:.1f}s", flush=True)

@@ -84,3 +84,95 @@ def test_preview_reporter_512kb_cutoff_and_monotonic_seq(monkeypatch):
         assert emitted[1]["preview"]["url"] == "https://s3.example/preview_2.mp4"
 
     asyncio.run(_run())
+
+
+def test_ws_kj_preview_override_and_executed_intermediate(monkeypatch):
+    import base64
+    import json
+    import aiohttp
+
+    submitted = []
+    progress_events = []
+
+    class FakeReporter:
+        def submit(self, data, mime_type="image/jpeg", media_type="image", meta=None):
+            submitted.append((data, mime_type, media_type, meta))
+
+    class FakeMsg:
+        def __init__(self, payload):
+            self.type = aiohttp.WSMsgType.TEXT
+            self.data = json.dumps(payload)
+
+    class FakeWS:
+        def __init__(self, msgs):
+            self._msgs = list(msgs)
+
+        async def receive(self):
+            return self._msgs.pop(0)
+
+        async def close(self):
+            pass
+
+    class FakeSession:
+        def __init__(self, **kwargs):
+            pass
+
+        async def ws_connect(self, url, **kwargs):
+            return FakeWS([
+                FakeMsg({
+                    "type": "kj_preview_override",
+                    "data": {
+                        "prompt_id": "pid-1",
+                        "b64": base64.b64encode(b"VIDEOBYTES").decode(),
+                        "mime_type": "video/mp4",
+                    },
+                }),
+                FakeMsg({
+                    "type": "executed",
+                    "data": {
+                        "prompt_id": "pid-1",
+                        "node": "20",
+                        "output": {
+                            "text": ["Expanded prompt"],
+                            "images": [{"filename": "inter.png", "subfolder": "", "type": "output"}],
+                        },
+                    },
+                }),
+                FakeMsg({
+                    "type": "executing",
+                    "data": {"prompt_id": "pid-1", "node": None},
+                }),
+            ])
+
+        async def close(self):
+            pass
+
+    def fake_http(path, payload=None, timeout=30):
+        if path == "/prompt":
+            return json.dumps({"prompt_id": "pid-1"}).encode()
+        if path == "/history/pid-1":
+            return json.dumps({"pid-1": {"status": {"completed": True}, "outputs": {}}}).encode()
+        if path.startswith("/view?"):
+            return b"INTERPNG"
+        return b"{}"
+
+    monkeypatch.setattr(aiohttp, "ClientSession", FakeSession)
+    monkeypatch.setattr(worker, "_http", fake_http)
+
+    prompt = {
+        "20": {"class_type": "PreviewImage", "inputs": {}},
+    }
+    res = asyncio.run(
+        worker._queue_and_wait(
+            prompt,
+            on_progress=lambda p, force=False: progress_events.append(p),
+            preview_reporter=FakeReporter(),
+            live_preview_cfg={"enabled": True, "intermediate_nodes": ["20"]},
+        )
+    )
+    assert res["status"]["completed"] is True
+    assert len(submitted) == 2
+    assert submitted[0][0] == b"VIDEOBYTES"
+    assert submitted[0][2] == "video"
+    assert submitted[1][0] == b"INTERPNG"
+    assert any(ev.get("early_texts") == {"Final prompt": "Expanded prompt"} for ev in progress_events)
