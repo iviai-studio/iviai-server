@@ -226,3 +226,36 @@ def test_inject_live_preview_auto_mode_sampler_custom_advanced():
 
 def test_build_contact_sheet_single_frame_returns_none():
     assert worker._build_contact_sheet(b"not-an-image") is None
+
+
+def test_inject_live_preview_sets_kjnodes_multiframe_inputs():
+    graph = {
+        "8": {"class_type": "UNETLoader", "inputs": {"unet_name": "PRISM_DMAD_PDMD_int8.safetensors"}},
+        "33": {"class_type": "CFGGuider", "inputs": {"model": ["8", 0]}},
+        "36": {"class_type": "SamplerCustomAdvanced", "inputs": {"guider": ["33", 0]}},
+    }
+    obj_info = {
+        "ModelPreviewOverrideKJ": {
+            "input": {
+                "required": {
+                    "model": ["MODEL"],
+                    "max_resolution": ["INT", {"default": 1024}],
+                    "jpeg_quality": ["INT", {"default": 80}],
+                    "suppress_default_preview": ["BOOLEAN", {"default": True}],
+                    "preview_frames": ["INT", {"default": 1}],
+                    "preview_fps": ["INT", {"default": 12}],
+                },
+                "optional": {
+                    "tiny_vae": [["none", "taeh3.safetensors"]],
+                },
+            }
+        }
+    }
+    res = worker._inject_live_preview(graph, None, obj_info)
+    kj_in = res["_fh_preview_kj"]["inputs"]
+    assert kj_in["preview_frames"] == 24
+    assert kj_in["preview_fps"] == 12
+    assert kj_in["max_resolution"] == 512
+    assert kj_in["suppress_default_preview"] is True
+    assert kj_in["tiny_vae"] == "taeh3.safetensors"
+    assert "taehv_model" not in kj_in

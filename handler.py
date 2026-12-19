@@ -556,7 +556,7 @@ def _make_progress_emitter(job: dict[str, Any]):
                 pass
         else:
             try:
-                import runpod
+                import runpod  # type: ignore
                 runpod.serverless.progress_update(job, out)
             except Exception:
                 pass
@@ -613,7 +613,7 @@ def _build_contact_sheet(data: bytes, max_frames: int = 4) -> bytes | None:
     """Build a 2x2 JPEG contact sheet from an animated WebP/GIF when n_frames > 1."""
     try:
         import io
-        from PIL import Image
+        from PIL import Image  # type: ignore
 
         with Image.open(io.BytesIO(data)) as im:
             n_frames = getattr(im, "n_frames", 1)
@@ -724,8 +724,24 @@ def _inject_live_preview(
             elif isinstance(wspec, list) and len(wspec) >= 2 and isinstance(wspec[1], dict) and "default" in wspec[1]:
                 kj_inputs[wname] = wspec[1]["default"]
 
-    if "taehv_model" not in kj_inputs and "taehv" not in kj_inputs and preferred_taehv:
+    if not kj_spec and preferred_taehv:
         kj_inputs["taehv_model"] = preferred_taehv
+    else:
+        if "preview_frames" in kj_inputs:
+            kj_inputs["preview_frames"] = int((live_preview_cfg or {}).get("preview_frames") or 24)
+        if "preview_fps" in kj_inputs:
+            kj_inputs["preview_fps"] = int((live_preview_cfg or {}).get("preview_fps") or 12)
+        if "max_resolution" in kj_inputs:
+            kj_inputs["max_resolution"] = int((live_preview_cfg or {}).get("max_resolution") or 512)
+        if "jpeg_quality" in kj_inputs:
+            kj_inputs["jpeg_quality"] = 75
+        if "suppress_default_preview" in kj_inputs:
+            kj_inputs["suppress_default_preview"] = True
+        print(
+            f"[handler] injected ModelPreviewOverrideKJ (preview_frames={kj_inputs.get('preview_frames')}, "
+            f"tiny_vae={kj_inputs.get('tiny_vae')})",
+            flush=True,
+        )
 
     override_id = "_fh_preview_kj"
     cloned[override_id] = {
@@ -835,7 +851,7 @@ async def _queue_and_wait(
     on_progress = on_progress or _PROGRESS_CTX
     preview_reporter = preview_reporter or _PREVIEW_CTX
     live_preview_cfg = live_preview_cfg or _LIVE_PREVIEW_CFG_CTX
-    import aiohttp
+    import aiohttp  # type: ignore
 
     client_id = uuid.uuid4().hex
     ws_url = f"ws://127.0.0.1:{COMFY_PORT}/ws?clientId={client_id}"
@@ -993,7 +1009,8 @@ async def _queue_and_wait(
                     elif ev_type == "kj_preview_override":
                         if preview_reporter is not None:
                             b64_data = (
-                                data.get("b64")
+                                data.get("image")
+                                or data.get("b64")
                                 or data.get("video_b64")
                                 or data.get("image_b64")
                                 or data.get("data")
@@ -1015,17 +1032,26 @@ async def _queue_and_wait(
                                 except Exception:
                                     raw_bytes = None
                             if raw_bytes:
-                                mime_type = str(data.get("mime_type") or "video/mp4")
-                                media_type = "video" if ("mp4" in mime_type or "webm" in mime_type or data.get("media_type") == "video") else "image"
+                                mime_hint = data.get("mime") or data.get("mime_type") or "video/mp4"
+                                mime_type, media_type = _detect_media_mime(raw_bytes, mime_hint)
+                                step_meta = dict(last_step_info)
+                                if data.get("step") is not None and data.get("total"):
+                                    s_val = int(data["step"])
+                                    t_val = max(1, int(data["total"]))
+                                    step_meta.update({
+                                        "step": s_val,
+                                        "total_steps": t_val,
+                                        "progress_pct": min(100, max(0, round((s_val / t_val) * 100))),
+                                    })
                                 preview_reporter.submit(
                                     raw_bytes,
                                     mime_type=mime_type,
                                     media_type=media_type,
                                     meta={
                                         "stage": "sampling",
-                                        "node_id": current_node_id or None,
+                                        "node_id": str(data.get("node_id") or current_node_id or "") or None,
                                         "node_type": current_node_type or None,
-                                        **last_step_info,
+                                        **step_meta,
                                     },
                                 )
                     elif ev_type == "executed":
@@ -1128,8 +1154,8 @@ def _s3_cfg(job: dict[str, Any]) -> dict[str, str] | None:
 
 
 def _s3_client(cfg: dict[str, str]):
-    import boto3
-    from botocore.config import Config
+    import boto3  # type: ignore
+    from botocore.config import Config  # type: ignore
     host = urllib.parse.urlparse(cfg["endpointUrl"]).netloc.lower()
     region = cfg.get("region")
     if not region:
@@ -1541,7 +1567,7 @@ async def handler(job: dict[str, Any]) -> dict[str, Any]:
 
 
 if __name__ == "__main__":
-    import runpod
+    import runpod  # type: ignore
 
     threading.Thread(target=_boot_in_bg, daemon=True).start()
     runpod.serverless.start({"handler": handler})
