@@ -112,3 +112,14 @@
   2. Perform model population/updates via a low-cost RunPod CPU Pod running `/opt/serverless/update-models.sh --profiles ...`.
   3. Update `_s3_client()` in `handler.py` to support Cloudflare R2 (`s3v4`, `region_name="auto"` for `*.r2.cloudflarestorage.com`, `when_required` checksums) while preserving full compatibility with `s3api-<dc>.runpod.io`.
 - **Consequences:** Global Volumes work safely in both Serverless and Pod modes with zero volume writes, and operators can still opt into legacy writable volumes on Pods via `VOLUME_READ_ONLY=false`.
+
+## ADR-015: Real-Time ComfyUI WebSocket Progress, Hybrid Live Preview, and Read-Only-Safe Pod Maintenance
+
+- **Status:** Accepted
+- **Date:** 2026-12-19
+- **Context:** Pod and Serverless jobs lacked real-time step progress, GPU cancellation on `/cancel`, live previews, and safe log/maintenance endpoints.
+- **Decision:**
+  1. Call `POST /interrupt` on ComfyUI in best-effort mode only when cancelling `IN_PROGRESS` jobs (never for `IN_QUEUE`).
+  2. Connect `_queue_and_wait()` to ComfyUI `/ws` before `POST /prompt`, falling back silently to `/history/{prompt_id}` polling if WS disconnects.
+  3. Use a keep-latest `_PreviewReporter` with a 512 KB hybrid cutoff (inline `b64` vs S3/Pod `/files` offload) and non-destructive in-memory `ModelPreviewOverrideKJ` injection.
+  4. Redact secret env vars and token patterns in `/logs` and `/logs/stream`, and block `POST /maintenance/update-models` with HTTP `409` when `VOLUME_READ_ONLY=true`.

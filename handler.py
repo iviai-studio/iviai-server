@@ -87,6 +87,61 @@ def _http(path: str, payload: dict[str, Any] | None = None, timeout: int = 30) -
         raise RuntimeError(f"ComfyUI {path} -> HTTP {exc.code}: {body}") from exc
 
 
+def interrupt_comfy(timeout: int = 5) -> bool:
+    """Best-effort POST /interrupt to ComfyUI to stop active GPU inference."""
+    url = COMFY_URL + "/interrupt"
+    try:
+        req = urllib.request.Request(
+            url,
+            data=b"{}",
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return 200 <= getattr(resp, "status", 200) < 300
+    except Exception as exc:
+        print(f"[handler] interrupt_comfy failed: {exc}", flush=True)
+        return False
+
+
+_SECRET_ENV_KEYS = ("HF_TOKEN", "RUNPOD_API_KEY", "POD_API_KEY", "S3_SECRET_ACCESS_KEY")
+_TOKEN_RE = re.compile(r"\b(rpa_[A-Za-z0-9_-]+|hf_[A-Za-z0-9_-]+)\b|Bearer\s+[^\s\"']+")
+
+
+def redact_secrets(text: str) -> str:
+    """Sanitize known secret env values and token patterns from log lines."""
+    if not text:
+        return text
+    out = text
+    for key in _SECRET_ENV_KEYS:
+        val = os.environ.get(key, "").strip()
+        if val and len(val) >= 6:
+            out = out.replace(val, "***REDACTED***")
+    out = _TOKEN_RE.sub(lambda m: "Bearer ***REDACTED***" if m.group(0).startswith("Bearer") else "***REDACTED***", out)
+    return out
+
+
+def free_comfy_vram(unload_models: bool = True, free_memory: bool = True) -> dict[str, Any]:
+    """Send POST /free to ComfyUI and return updated system telemetry."""
+    global _SYSTEM_TELEMETRY_CACHE
+    _http("/free", {"unload_models": unload_models, "free_memory": free_memory}, timeout=15)
+    _SYSTEM_TELEMETRY_CACHE = None
+    return {"freed": True, "system": system_telemetry()}
+
+
+def read_log_tail(lines: int = 200) -> list[str]:
+    """Read the last N lines of COMFY_LOG_PATH with secret redaction."""
+    n = max(1, min(2000, int(lines)))
+    try:
+        p = Path(COMFY_LOG_PATH)
+        if not p.is_file():
+            return []
+        content = p.read_text(encoding="utf-8", errors="replace").splitlines()
+        return [redact_secrets(line) for line in content[-n:]]
+    except Exception:
+        return []
+
+
 def _boot_comfy():
     try:
         _http("/system_stats", timeout=3)
@@ -99,6 +154,7 @@ def _boot_comfy():
         "--listen", COMFY_LISTEN, "--port", str(COMFY_PORT),
         "--disable-auto-launch",
         "--enable-triton-backend",
+        "--preview-method", os.environ.get("COMFYUI_PREVIEW_METHOD", "taesd"),
     ] + os.environ.get("COMFYUI_EXTRA_ARGS", "").split()
     comfy_log = open(COMFY_LOG_PATH, "ab", buffering=0)
     proc = subprocess.Popen(cmd, cwd=COMFY_DIR, stdout=comfy_log, stderr=subprocess.STDOUT)
@@ -405,24 +461,278 @@ def _format_prompt_error(body: str) -> str | None:
     return " | ".join(parts) if parts else None
 
 
-async def _queue_and_wait(prompt: dict[str, Any]) -> dict[str, Any]:
+_SYSTEM_TELEMETRY_CACHE: tuple[float, dict[str, Any]] | None = None
+_PROGRESS_CTX: Any = None
+_PREVIEW_CTX: Any = None
+
+
+def system_telemetry() -> dict[str, Any]:
+    """Return cached ComfyUI /system_stats + disk usage telemetry (2.5s TTL)."""
+    global _SYSTEM_TELEMETRY_CACHE
+    now = time.time()
+    if _SYSTEM_TELEMETRY_CACHE and _SYSTEM_TELEMETRY_CACHE[0] > now:
+        return _SYSTEM_TELEMETRY_CACHE[1]
+
+    info: dict[str, Any] = {
+        "gpu_name": None,
+        "vram_total_mb": None,
+        "vram_free_mb": None,
+        "torch_vram_total_mb": None,
+        "torch_vram_free_mb": None,
+        "ram_total_mb": None,
+        "ram_free_mb": None,
+        "comfyui_version": None,
+        "pytorch_version": None,
+        "disk_vol_free_gb": None,
+        "disk_vol_total_gb": None,
+        "disk_tmp_free_gb": None,
+    }
+    try:
+        raw = json.loads(_http("/system_stats", timeout=2))
+        if isinstance(raw, dict):
+            sys_obj = raw.get("system") or {}
+            info["comfyui_version"] = sys_obj.get("comfyui_version")
+            info["pytorch_version"] = sys_obj.get("pytorch_version")
+            if sys_obj.get("ram_total"):
+                info["ram_total_mb"] = round(sys_obj["ram_total"] / (1024 * 1024))
+            if sys_obj.get("ram_free"):
+                info["ram_free_mb"] = round(sys_obj["ram_free"] / (1024 * 1024))
+            devices = raw.get("devices") or []
+            if devices and isinstance(devices[0], dict):
+                d0 = devices[0]
+                info["gpu_name"] = d0.get("name")
+                if d0.get("vram_total"):
+                    info["vram_total_mb"] = round(d0["vram_total"] / (1024 * 1024))
+                if d0.get("vram_free"):
+                    info["vram_free_mb"] = round(d0["vram_free"] / (1024 * 1024))
+                if d0.get("torch_vram_total"):
+                    info["torch_vram_total_mb"] = round(d0["torch_vram_total"] / (1024 * 1024))
+                if d0.get("torch_vram_free"):
+                    info["torch_vram_free_mb"] = round(d0["torch_vram_free"] / (1024 * 1024))
+    except Exception:
+        pass
+
+    try:
+        if os.path.isdir(VOL_ROOT):
+            du = shutil.disk_usage(VOL_ROOT)
+            info["disk_vol_free_gb"] = round(du.free / (1024 ** 3), 2)
+            info["disk_vol_total_gb"] = round(du.total / (1024 ** 3), 2)
+    except Exception:
+        pass
+    try:
+        du_tmp = shutil.disk_usage("/tmp")
+        info["disk_tmp_free_gb"] = round(du_tmp.free / (1024 ** 3), 2)
+    except Exception:
+        pass
+
+    _SYSTEM_TELEMETRY_CACHE = (now + 2.5, info)
+    return info
+
+
+def _make_progress_emitter(job: dict[str, Any]):
+    """Return an emit(payload, force=False) callable for Pod or Serverless."""
+    pod_fn = job.get("_pod_progress_fn")
+    is_pod = callable(pod_fn)
+    min_interval = 0.25 if is_pod else 0.75
+    last_sent = [0.0]
+    last_key = [("", "")]
+
+    def emit(payload: dict[str, Any], *, force: bool = False) -> None:
+        now = time.time()
+        stage = str(payload.get("stage") or "")
+        node_id = str(payload.get("node_id") or "")
+        cur_key = (stage, node_id)
+        if not force and cur_key == last_key[0] and (now - last_sent[0]) < min_interval:
+            return
+        last_sent[0] = now
+        last_key[0] = cur_key
+        out = dict(payload)
+        out.setdefault("updated_at", now)
+        if is_pod:
+            try:
+                pod_fn(out)
+            except Exception:
+                pass
+        else:
+            try:
+                import runpod
+                runpod.serverless.progress_update(job, out)
+            except Exception:
+                pass
+
+    return emit
+
+
+def _inject_live_preview(
+    prompt: dict[str, Any],
+    live_preview_cfg: dict[str, Any] | None,
+    object_info: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """Non-destructively inject ModelPreviewOverrideKJ in-memory when configured and supported."""
+    import copy
+    cloned = copy.deepcopy(prompt)
+    if not isinstance(live_preview_cfg, dict) or not live_preview_cfg.get("enabled"):
+        return cloned
+    if live_preview_cfg.get("mode") != "video_kj":
+        return cloned
+    if not isinstance(object_info, dict) or "ModelPreviewOverrideKJ" not in object_info:
+        print("[handler] ModelPreviewOverrideKJ not in object_info — falling back to default preview", flush=True)
+        return cloned
+
+    target_id = str(live_preview_cfg.get("target_node_id") or "").strip()
+    model_input = str(live_preview_cfg.get("model_input") or "model").strip()
+    taehv_model = str(live_preview_cfg.get("taehv_model") or "taeh3.safetensors").strip()
+    target_node = cloned.get(target_id)
+    if not isinstance(target_node, dict):
+        return cloned
+    inputs = target_node.get("inputs")
+    if not isinstance(inputs, dict) or not isinstance(inputs.get(model_input), list):
+        return cloned
+
+    orig_model_link = inputs[model_input]
+    override_id = "_fh_preview_kj"
+    cloned[override_id] = {
+        "class_type": "ModelPreviewOverrideKJ",
+        "inputs": {
+            "model": orig_model_link,
+            "taehv_model": taehv_model,
+        },
+    }
+    inputs[model_input] = [override_id, 0]
+    return cloned
+
+
+class _PreviewReporter:
+    """Keep-latest (size 1) throttled preview reporter with 512 KB hybrid inline/offload cutoff."""
+
+    def __init__(
+        self,
+        job: dict[str, Any],
+        emit_progress,
+        *,
+        inline_max: int = 512 * 1024,
+        min_interval: float = 1.0,
+    ) -> None:
+        self.job = job
+        self.emit_progress = emit_progress
+        self.inline_max = inline_max
+        self.min_interval = min_interval
+        self.seq = 0
+        self._latest: tuple[bytes, str, str, dict[str, Any]] | None = None
+        self._last_flush = 0.0
+        self._task: asyncio.Task | None = None
+
+    def submit(
+        self,
+        data: bytes,
+        mime_type: str = "image/jpeg",
+        media_type: str = "image",
+        meta: dict[str, Any] | None = None,
+    ) -> None:
+        if not data:
+            return
+        self._latest = (data, mime_type, media_type, dict(meta or {}))
+        if self._task is None or self._task.done():
+            self._task = asyncio.create_task(self._flush_loop())
+
+    async def _flush_loop(self) -> None:
+        while self._latest is not None:
+            wait = self.min_interval - (time.time() - self._last_flush)
+            if wait > 0:
+                await asyncio.sleep(wait)
+            item = self._latest
+            self._latest = None
+            if item is None:
+                break
+            data, mime_type, media_type, meta = item
+            self.seq += 1
+            seq = self.seq
+            ext = "mp4" if "mp4" in mime_type else ("webp" if "webp" in mime_type else "jpg")
+            preview_obj: dict[str, Any] = {
+                "seq": seq,
+                "media_type": media_type,
+                "mime_type": mime_type,
+                "b64": None,
+                "url": None,
+                "updated_at": time.time(),
+            }
+            if len(data) <= self.inline_max:
+                preview_obj["b64"] = base64.b64encode(data).decode()
+            else:
+                emitted = await asyncio.to_thread(
+                    _emit_file, f"preview_{seq}.{ext}", data, self.job, [0]
+                )
+                if emitted.get("url"):
+                    preview_obj["url"] = emitted["url"]
+                elif emitted.get("b64"):
+                    preview_obj["b64"] = emitted["b64"]
+
+            payload = {
+                "stage": meta.get("stage", "sampling"),
+                "node_id": meta.get("node_id"),
+                "node_type": meta.get("node_type"),
+                "step": meta.get("step"),
+                "total_steps": meta.get("total_steps"),
+                "progress_pct": meta.get("progress_pct"),
+                "message": meta.get("message") or "Preview",
+                "preview": preview_obj,
+            }
+            self.emit_progress(payload, force=True)
+            self._last_flush = time.time()
+
+    async def drain(self) -> None:
+        if self._task is not None and not self._task.done():
+            await self._task
+
+
+async def _queue_and_wait(
+    prompt: dict[str, Any],
+    *,
+    on_progress=None,
+    preview_reporter: _PreviewReporter | None = None,
+    live_preview_cfg: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    on_progress = on_progress or _PROGRESS_CTX
+    preview_reporter = preview_reporter or _PREVIEW_CTX
+    import aiohttp
+
     client_id = uuid.uuid4().hex
+    ws_url = f"ws://127.0.0.1:{COMFY_PORT}/ws?clientId={client_id}"
+    ws_session: aiohttp.ClientSession | None = None
+    ws_conn: aiohttp.ClientWebSocketResponse | None = None
+
     try:
-        resp = json.loads(await asyncio.to_thread(
-            _http, "/prompt", {"prompt": prompt, "client_id": client_id}, 60,
-        ))
-    except RuntimeError as exc:
-        msg = str(exc)
-        if "-> HTTP " in msg and ": " in msg:
-            _, _, body = msg.partition(": ")
-            formatted = _format_prompt_error(body)
-            if formatted:
-                raise RuntimeError(f"ComfyUI rejected prompt: {formatted}") from exc
-        raise
-    prompt_id = resp["prompt_id"]
-    deadline = time.time() + JOB_TIMEOUT_S
+        ws_session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10))
+        ws_conn = await ws_session.ws_connect(ws_url, heartbeat=20)
+    except Exception:
+        if ws_session is not None:
+            await ws_session.close()
+        ws_session = None
+        ws_conn = None
+
     try:
-        while time.time() < deadline:
+        try:
+            resp = json.loads(await asyncio.to_thread(
+                _http, "/prompt", {"prompt": prompt, "client_id": client_id}, 60,
+            ))
+        except RuntimeError as exc:
+            msg = str(exc)
+            if "-> HTTP " in msg and ": " in msg:
+                _, _, body = msg.partition(": ")
+                formatted = _format_prompt_error(body)
+                if formatted:
+                    raise RuntimeError(f"ComfyUI rejected prompt: {formatted}") from exc
+            raise
+
+        prompt_id = resp["prompt_id"]
+        deadline = time.time() + JOB_TIMEOUT_S
+        nodes_total = len(prompt)
+        done_nodes: set[str] = set()
+        current_node_id = ""
+        current_node_type = ""
+        last_step_info: dict[str, Any] = {}
+
+        async def _check_history() -> dict[str, Any] | None:
             hist = json.loads(await asyncio.to_thread(_http, f"/history/{prompt_id}", None, 30))
             entry = hist.get(prompt_id)
             if entry and entry.get("status", {}).get("status_str") == "error":
@@ -430,11 +740,129 @@ async def _queue_and_wait(prompt: dict[str, Any]) -> dict[str, Any]:
                 raise RuntimeError(f"ComfyUI job failed: {' | '.join(msgs)[:800]}")
             if entry and entry.get("status", {}).get("completed"):
                 return entry
-            await asyncio.sleep(3)
-    except asyncio.CancelledError:
-        await asyncio.to_thread(_interrupt_prompt, prompt_id)
-        raise
-    raise TimeoutError(f"prompt {prompt_id} exceeded {JOB_TIMEOUT_S}s")
+            return None
+
+        try:
+            if ws_conn is not None:
+                while time.time() < deadline:
+                    try:
+                        msg = await asyncio.wait_for(ws_conn.receive(), timeout=3.0)
+                    except asyncio.TimeoutError:
+                        entry = await _check_history()
+                        if entry is not None:
+                            return entry
+                        continue
+
+                    if msg.type in (aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.CLOSE, aiohttp.WSMsgType.ERROR):
+                        break
+
+                    if msg.type == aiohttp.WSMsgType.BINARY:
+                        if preview_reporter is not None and len(msg.data) > 8:
+                            # ComfyUI binary preview frame: 4-byte event type + 4-byte format + image bytes
+                            preview_reporter.submit(
+                                msg.data[8:],
+                                mime_type="image/jpeg",
+                                media_type="image",
+                                meta={
+                                    "stage": "sampling",
+                                    "node_id": current_node_id or None,
+                                    "node_type": current_node_type or None,
+                                    **last_step_info,
+                                },
+                            )
+                        continue
+
+                    if msg.type != aiohttp.WSMsgType.TEXT:
+                        continue
+
+                    try:
+                        ev = json.loads(msg.data)
+                    except Exception:
+                        continue
+                    ev_type = ev.get("type")
+                    data = ev.get("data") if isinstance(ev.get("data"), dict) else {}
+                    ev_pid = data.get("prompt_id")
+                    if ev_pid and ev_pid != prompt_id:
+                        continue
+
+                    if ev_type == "execution_start":
+                        if on_progress:
+                            on_progress({
+                                "stage": "executing",
+                                "nodes_done": 0,
+                                "nodes_total": nodes_total,
+                                "message": "Starting execution",
+                            }, force=True)
+                    elif ev_type == "execution_cached":
+                        for nid in data.get("nodes") or []:
+                            done_nodes.add(str(nid))
+                    elif ev_type == "executing":
+                        nid = data.get("node")
+                        if nid is None:
+                            entry = await _check_history()
+                            if entry is not None:
+                                return entry
+                            break
+                        if current_node_id and current_node_id != str(nid):
+                            done_nodes.add(current_node_id)
+                        current_node_id = str(nid)
+                        current_node_type = str((prompt.get(current_node_id) or {}).get("class_type") or "")
+                        last_step_info = {}
+                        if on_progress:
+                            on_progress({
+                                "stage": "executing",
+                                "node_id": current_node_id,
+                                "node_type": current_node_type,
+                                "nodes_done": len(done_nodes),
+                                "nodes_total": nodes_total,
+                                "message": current_node_type or f"Node {current_node_id}",
+                            })
+                    elif ev_type == "progress":
+                        val = int(data.get("value") or 0)
+                        max_v = max(1, int(data.get("max") or 1))
+                        pct = min(100, max(0, round((val / max_v) * 100)))
+                        nid = str(data.get("node") or current_node_id or "")
+                        ntype = str((prompt.get(nid) or {}).get("class_type") or current_node_type or "")
+                        last_step_info = {
+                            "step": val,
+                            "total_steps": max_v,
+                            "progress_pct": pct,
+                            "message": f"{ntype or 'Sampling'} · {val}/{max_v}",
+                        }
+                        if on_progress:
+                            on_progress({
+                                "stage": "sampling",
+                                "node_id": nid or None,
+                                "node_type": ntype or None,
+                                "step": val,
+                                "total_steps": max_v,
+                                "progress_pct": pct,
+                                "nodes_done": len(done_nodes),
+                                "nodes_total": nodes_total,
+                                "message": last_step_info["message"],
+                            })
+                    elif ev_type == "execution_error":
+                        exc_msg = data.get("exception_message") or "ComfyUI execution error"
+                        raise RuntimeError(f"ComfyUI job failed: {exc_msg}")
+
+            # Fallback polling loop if WS was unavailable or closed early
+            while time.time() < deadline:
+                entry = await _check_history()
+                if entry is not None:
+                    return entry
+                await asyncio.sleep(3)
+        except asyncio.CancelledError:
+            await asyncio.to_thread(_interrupt_prompt, prompt_id)
+            raise
+        raise TimeoutError(f"prompt {prompt_id} exceeded {JOB_TIMEOUT_S}s")
+    finally:
+        if ws_conn is not None:
+            try:
+                await ws_conn.close()
+            except Exception:
+                pass
+        if ws_session is not None:
+            await ws_session.close()
 
 
 def _s3_env_cfg() -> dict[str, str] | None:
@@ -614,6 +1042,7 @@ def health_payload() -> dict[str, Any]:
         "comfy_log_path": COMFY_LOG_PATH,
         "s3_env_configured": bool(_s3_env_cfg()),
         "prep": _read_prep_status(),
+        "system": system_telemetry(),
     }
 
 
@@ -824,11 +1253,15 @@ async def handler(job: dict[str, Any]) -> dict[str, Any]:
     if action == "object_info":
         return {"object_info": await get_object_info(inputs.get("node_class"))}
 
+    emit_progress = _make_progress_emitter(job)
+    emit_progress({"stage": "preflight", "message": "Validating workflow"}, force=True)
+
     raw_graph = _validate_v2_prompt_graph(inputs)
     await _ensure_comfy()
     object_info = await _get_cached_object_info()
     _preflight_validate(raw_graph, object_info, check_models=False)
     _prune_volume_outputs(s3_cfg=_s3_cfg(job))
+    emit_progress({"stage": "uploading_media", "message": "Preparing inputs"}, force=True)
     prompt = await asyncio.to_thread(_patch_v2, raw_graph, inputs)
     prompt = _apply_node_params(prompt, inputs.get("params"))
     try:
@@ -839,10 +1272,30 @@ async def handler(job: dict[str, Any]) -> dict[str, Any]:
         _preflight_validate(prompt, object_info, prep_status=_read_prep_status(), check_models=True)
     prompt = _clamp_seed_inputs(prompt, object_info)
     prompt = _sync_pixaroma_seed_state(prompt)
+
+    live_preview_cfg = inputs.get("live_preview") if isinstance(inputs.get("live_preview"), dict) else None
+    prompt = _inject_live_preview(prompt, live_preview_cfg, object_info)
+    preview_reporter = (
+        _PreviewReporter(job, emit_progress)
+        if live_preview_cfg and live_preview_cfg.get("enabled")
+        else None
+    )
+
     print(f"[handler] queuing V2 prompt ({len(prompt)} nodes)", flush=True)
     started = time.time()
-    history = await _queue_and_wait(prompt)
+    global _PROGRESS_CTX, _PREVIEW_CTX
+    prev_p, prev_r = _PROGRESS_CTX, _PREVIEW_CTX
+    _PROGRESS_CTX = emit_progress
+    _PREVIEW_CTX = preview_reporter
+    try:
+        history = await _queue_and_wait(prompt)
+    finally:
+        _PROGRESS_CTX = prev_p
+        _PREVIEW_CTX = prev_r
+    if preview_reporter is not None:
+        await preview_reporter.drain()
     print(f"[handler] comfy execution took {time.time() - started:.1f}s", flush=True)
+    emit_progress({"stage": "uploading_outputs", "message": "Uploading outputs"}, force=True)
     inline_used = [0]
     outputs, texts = await asyncio.to_thread(_collect_outputs, history, prompt, job, inline_used)
     if not outputs:

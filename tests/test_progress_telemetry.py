@@ -1,0 +1,93 @@
+import asyncio
+import json
+import sys
+import time
+from pathlib import Path
+
+import pytest
+from aiohttp.test_utils import TestClient, TestServer
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+import handler as worker  # noqa: E402
+import pod_server  # noqa: E402
+
+
+def test_system_telemetry_reads_comfy_stats_and_disk(monkeypatch):
+    worker._SYSTEM_TELEMETRY_CACHE = None
+
+    def fake_http(path, payload=None, timeout=30):
+        assert path == "/system_stats"
+        return json.dumps({
+            "system": {
+                "comfyui_version": "0.3.10",
+                "pytorch_version": "2.6.0",
+                "ram_total": 64 * 1024 * 1024 * 1024,
+                "ram_free": 48 * 1024 * 1024 * 1024,
+            },
+            "devices": [
+                {
+                    "name": "NVIDIA RTX PRO 6000",
+                    "vram_total": 96 * 1024 * 1024 * 1024,
+                    "vram_free": 80 * 1024 * 1024 * 1024,
+                }
+            ],
+        }).encode()
+
+    monkeypatch.setattr(worker, "_http", fake_http)
+    tel = worker.system_telemetry()
+    assert tel["gpu_name"] == "NVIDIA RTX PRO 6000"
+    assert tel["vram_total_mb"] == 96 * 1024
+    assert tel["vram_free_mb"] == 80 * 1024
+    assert tel["comfyui_version"] == "0.3.10"
+
+    hp = worker.health_payload()
+    assert "system" in hp
+    assert hp["system"]["gpu_name"] == "NVIDIA RTX PRO 6000"
+
+
+def test_make_progress_emitter_throttles_same_stage_node():
+    events = []
+    job = {"_pod_progress_fn": lambda p: events.append(p)}
+    emit = worker._make_progress_emitter(job)
+
+    emit({"stage": "sampling", "node_id": "14", "step": 1})
+    emit({"stage": "sampling", "node_id": "14", "step": 2})  # throttled
+    emit({"stage": "sampling", "node_id": "15", "step": 1})  # new node -> immediate
+    assert len(events) == 2
+    assert events[0]["step"] == 1
+    assert events[1]["node_id"] == "15"
+
+
+@pytest.mark.asyncio
+async def test_pod_server_sse_events_route(monkeypatch):
+    pod_server._JOBS.clear()
+    monkeypatch.setattr(pod_server, "POD_API_KEY", "")
+
+    rec = {
+        "id": "job-sse",
+        "status": "COMPLETED",
+        "created_at": time.time() - 2,
+        "started_at": time.time() - 1,
+        "completed_at": time.time(),
+        "completed_iso": "2026-12-19T12:00:00+00:00",
+        "output": {"outputs": []},
+        "error": None,
+        "progress": {"stage": "sampling", "step": 10, "total_steps": 10, "progress_pct": 100},
+        "subscribers": set(),
+        "task": None,
+        "runner_task": None,
+        "done": asyncio.Event(),
+        "job": {"id": "job-sse", "input": {}},
+    }
+    rec["done"].set()
+    pod_server._JOBS["job-sse"] = rec
+
+    async with TestClient(TestServer(pod_server.create_app())) as client:
+        resp = await client.get("/events/job-sse")
+        assert resp.status == 200
+        assert "text/event-stream" in resp.headers.get("Content-Type", "")
+        text = await resp.text()
+        assert "event: progress" in text
+        assert "event: done" in text
+        assert '"progress_pct": 100' in text

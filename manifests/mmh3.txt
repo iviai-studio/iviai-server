@@ -1,6 +1,6 @@
 # MiniMax H3 family models manifest for runpod-forgehub (DiTs, Text Encoder, VAEs, LoRAs, RelayVSR).
 # Format (tab-separated): <models subdir>	<filename>	<URL>
-# Estimated storage: 84.71 GiB (90.95 GB) — 12 files (verified 2026-12-18)
+# Estimated storage: 84.73 GiB (90.97 GB) — 13 files (verified 2026-12-19)
 #
 # ── DiT — OliviaRossi PRISM/TriPRISM merges ──
 diffusion_models	PRISM_DMAD_PDMD_int8.safetensors	https://huggingface.co/OliviaRossi/Minimax-h3_Singularity-x-10Eros-Max_PRISM/resolve/main/PRISM_DMAD_PDMD_int8.safetensors
@@ -20,3 +20,5 @@ diffusion_models	relayvsr_x2_lightx2v_int8_convrot.safetensors	https://huggingfa
 vae	relayvsr_flash_vae_x2_fp32.safetensors	https://huggingface.co/Comfy-Org/RelayVSR/resolve/main/vae/relayvsr_flash_vae_x2_fp32.safetensors
 # ── MiniMax H3 2D Latent Upscaler (Two-Pass refinement) ──
 latent_upscale_models	minimax_h3_latent_upscaler_2d_conv_v1_fp16.safetensors	https://huggingface.co/LBH-123-AI/Minimax_h3_latent_Upscaler/resolve/main/minimax_h3_latent_upscaler_2d_conv_v1/minimax_h3_latent_upscaler_2d_conv_v1_fp16.safetensors
+# ── TAEH3 live preview approximation ──
+vae_approx	taeh3.safetensors	https://huggingface.co/OzzyGT/taeh3/resolve/main/taeh3.safetensors

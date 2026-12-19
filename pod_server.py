@@ -107,6 +107,8 @@ def _format_status(rec: dict[str, Any]) -> dict[str, Any]:
         "delayTime": max(0, delay_ms),
         "executionTime": max(0, exec_ms),
     }
+    if rec.get("progress") is not None:
+        payload["progress"] = rec["progress"]
     if rec.get("completed_iso"):
         payload["completedTime"] = rec["completed_iso"]
     if rec.get("output") is not None:
@@ -116,6 +118,23 @@ def _format_status(rec: dict[str, Any]) -> dict[str, Any]:
     return payload
 
 
+def _cleanup_pod_previews(job_id: str) -> None:
+    try:
+        job_dir = POD_FILES_DIR / job_id
+        if job_dir.is_dir():
+            for p in job_dir.glob("preview_*"):
+                p.unlink(missing_ok=True)
+    except Exception:
+        pass
+
+
+def _notify_subscribers(rec: dict[str, Any], event_type: str, data: Any) -> None:
+    subs = list(rec.get("subscribers") or ())
+    for q in subs:
+        try:
+            q.put_nowait((event_type, data))
+        except Exception:
+            pass
 def _build_job_payload(job_id: str, body: dict[str, Any], public_url: str) -> dict[str, Any]:
     job: dict[str, Any] = {
         "id": job_id,
@@ -151,15 +170,21 @@ async def _execute_job(rec: dict[str, Any]) -> None:
         rec["status"] = "CANCELLED"
         rec["error"] = "Job cancelled"
     except TimeoutError as exc:
+        if rec["status"] == "CANCELLED":
+            return
         rec["status"] = "TIMED_OUT"
         rec["error"] = str(exc)
     except Exception as exc:
+        if rec["status"] == "CANCELLED":
+            return
         rec["status"] = "FAILED"
         rec["error"] = str(exc)
     finally:
         rec["task"] = None
         rec["completed_at"] = time.time()
         rec["completed_iso"] = _now_iso()
+        _notify_subscribers(rec, "done", _format_status(rec))
+        _cleanup_pod_previews(rec["id"])
         rec["done"].set()
         _prune_jobs()
 
@@ -189,7 +214,7 @@ async def _worker_loop() -> None:
 
 def _create_job(body: dict[str, Any], public_url: str) -> dict[str, Any]:
     job_id = uuid.uuid4().hex
-    rec = {
+    rec: dict[str, Any] = {
         "id": job_id,
         "status": "IN_QUEUE",
         "created_at": time.time(),
@@ -198,11 +223,19 @@ def _create_job(body: dict[str, Any], public_url: str) -> dict[str, Any]:
         "completed_iso": None,
         "output": None,
         "error": None,
+        "progress": None,
+        "subscribers": set(),
         "task": None,
         "runner_task": None,
         "done": asyncio.Event(),
         "job": _build_job_payload(job_id, body, public_url),
     }
+
+    def _on_progress(payload: dict[str, Any]) -> None:
+        rec["progress"] = payload
+        _notify_subscribers(rec, "progress", payload)
+
+    rec["job"]["_pod_progress_fn"] = _on_progress
     _JOBS[job_id] = rec
     return rec
 
@@ -299,17 +332,211 @@ async def handle_cancel(request: web.Request) -> web.Response:
     if rec is None:
         return web.json_response({"error": f"Job {job_id} not found"}, status=404)
 
-    if rec["status"] not in TERMINAL_STATES:
+    prev_status = rec["status"]
+    gpu_interrupted = False
+    if prev_status not in TERMINAL_STATES:
         rec["status"] = "CANCELLED"
         rec["error"] = "Job cancelled"
         rec["completed_at"] = time.time()
         rec["completed_iso"] = _now_iso()
+        if prev_status == "IN_PROGRESS":
+            try:
+                gpu_interrupted = bool(await asyncio.to_thread(worker.interrupt_comfy))
+            except Exception:
+                gpu_interrupted = False
         runner = rec.get("runner_task") or rec.get("task")
         if runner and not runner.done():
             runner.cancel()
+        _notify_subscribers(rec, "done", _format_status(rec))
+        _cleanup_pod_previews(job_id)
         rec["done"].set()
 
-    return web.json_response(_format_status(rec))
+    return web.json_response({**_format_status(rec), "gpu_interrupted": gpu_interrupted})
+
+
+async def handle_events(request: web.Request) -> web.StreamResponse:
+    import json as _json
+    job_id = request.match_info["job_id"]
+    rec = _JOBS.get(job_id)
+    if rec is None:
+        return web.json_response({"error": f"Job {job_id} not found"}, status=404)
+
+    resp = web.StreamResponse(
+        status=200,
+        headers={
+            "Content-Type": "text/event-stream",
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+        },
+    )
+    await resp.prepare(request)
+
+    q: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
+    rec["subscribers"].add(q)
+    try:
+        if rec.get("progress") is not None:
+            await resp.write(f"event: progress\ndata: {_json.dumps(rec['progress'])}\n\n".encode())
+        if rec["status"] in TERMINAL_STATES:
+            await resp.write(f"event: done\ndata: {_json.dumps(_format_status(rec))}\n\n".encode())
+            return resp
+
+        while True:
+            try:
+                ev_type, data = await asyncio.wait_for(q.get(), timeout=15.0)
+                await resp.write(f"event: {ev_type}\ndata: {_json.dumps(data)}\n\n".encode())
+                if ev_type == "done":
+                    break
+            except asyncio.TimeoutError:
+                await resp.write(b": ping\n\n")
+                if rec["status"] in TERMINAL_STATES:
+                    await resp.write(f"event: done\ndata: {_json.dumps(_format_status(rec))}\n\n".encode())
+                    break
+    except (ConnectionResetError, asyncio.CancelledError):
+        pass
+    finally:
+        rec["subscribers"].discard(q)
+    return resp
+
+
+_MAINTENANCE_STATE: dict[str, Any] = {
+    "status": "idle",
+    "pid": None,
+    "returncode": None,
+    "started_at": None,
+    "finished_at": None,
+    "log_path": "/tmp/update-models.log",
+    "error": None,
+}
+_MAINTENANCE_PROC: asyncio.subprocess.Process | None = None
+
+
+async def handle_free(request: web.Request) -> web.Response:
+    try:
+        body = await _parse_json_body(request)
+    except Exception:
+        body = {}
+    unload = bool(body.get("unload_models", True))
+    free_mem = bool(body.get("free_memory", True))
+    try:
+        res = await asyncio.to_thread(worker.free_comfy_vram, unload, free_mem)
+        return web.json_response(res)
+    except Exception as exc:
+        return web.json_response({"error": str(exc)}, status=503)
+
+
+async def handle_logs(request: web.Request) -> web.Response:
+    try:
+        tail = int(request.query.get("tail", "200"))
+    except ValueError:
+        tail = 200
+    lines = await asyncio.to_thread(worker.read_log_tail, tail)
+    return web.json_response({"lines": lines, "prep": worker._read_prep_status()})
+
+
+async def handle_logs_stream(request: web.Request) -> web.StreamResponse:
+    import json as _json
+    resp = web.StreamResponse(
+        status=200,
+        headers={
+            "Content-Type": "text/event-stream",
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+        },
+    )
+    await resp.prepare(request)
+    log_path = Path(worker.COMFY_LOG_PATH)
+    offset = log_path.stat().st_size if log_path.is_file() else 0
+    try:
+        last_ping = time.time()
+        while True:
+            if log_path.is_file():
+                size = log_path.stat().st_size
+                if size < offset:
+                    offset = 0
+                if size > offset:
+                    with log_path.open("r", encoding="utf-8", errors="replace") as f:
+                        f.seek(offset)
+                        chunk = f.read()
+                        offset = f.tell()
+                    for line in chunk.splitlines():
+                        safe = worker.redact_secrets(line)
+                        await resp.write(f"event: log\ndata: {_json.dumps({'line': safe})}\n\n".encode())
+            if time.time() - last_ping >= 15.0:
+                await resp.write(b": ping\n\n")
+                last_ping = time.time()
+            await asyncio.sleep(0.5)
+    except (ConnectionResetError, asyncio.CancelledError):
+        pass
+    return resp
+
+
+async def _run_update_models(cmd: list[str], log_path: Path) -> None:
+    global _MAINTENANCE_PROC
+    try:
+        with log_path.open("wb") as log_f:
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                stdout=log_f,
+                stderr=asyncio.subprocess.STDOUT,
+            )
+            _MAINTENANCE_PROC = proc
+            _MAINTENANCE_STATE["pid"] = proc.pid
+            rc = await proc.wait()
+            _MAINTENANCE_STATE["returncode"] = rc
+            _MAINTENANCE_STATE["status"] = "completed" if rc == 0 else "failed"
+            if rc != 0:
+                _MAINTENANCE_STATE["error"] = f"exit code {rc}"
+    except Exception as exc:
+        _MAINTENANCE_STATE["status"] = "failed"
+        _MAINTENANCE_STATE["error"] = str(exc)
+    finally:
+        _MAINTENANCE_STATE["finished_at"] = time.time()
+        _MAINTENANCE_PROC = None
+
+
+async def handle_maintenance_update_models(request: web.Request) -> web.Response:
+    if worker.VOLUME_READ_ONLY:
+        return web.json_response(
+            {"error": "Volume is mounted read-only (VOLUME_READ_ONLY=true). Use a CPU Maintenance Pod."},
+            status=409,
+        )
+    if _MAINTENANCE_STATE["status"] == "running":
+        return web.json_response({"error": "Model update already in progress"}, status=409)
+
+    try:
+        body = await _parse_json_body(request)
+    except Exception:
+        body = {}
+
+    script = os.environ.get("UPDATE_MODELS_SCRIPT", "/opt/serverless/update-models.sh")
+    cmd = [script]
+    if body.get("profiles"):
+        cmd.extend(["--profiles", str(body["profiles"])])
+    if body.get("missing_only"):
+        cmd.append("--missing-only")
+    if body.get("dry_run"):
+        cmd.append("--dry-run")
+    if body.get("prune_models"):
+        cmd.append("--prune-models")
+    if body.get("clean_cache"):
+        cmd.append("--clean-cache")
+
+    log_path = Path(os.environ.get("UPDATE_MODELS_LOG", "/tmp/update-models.log"))
+    _MAINTENANCE_STATE.update({
+        "status": "running",
+        "pid": None,
+        "returncode": None,
+        "started_at": time.time(),
+        "finished_at": None,
+        "log_path": str(log_path),
+        "error": None,
+    })
+    asyncio.create_task(_run_update_models(cmd, log_path))
+    return web.json_response({"started": True, "state": dict(_MAINTENANCE_STATE)})
+
+
+async def handle_maintenance_status(request: web.Request) -> web.Response:
+    return web.json_response(dict(_MAINTENANCE_STATE))
 
 
 async def handle_health(request: web.Request) -> web.Response:
@@ -386,7 +613,13 @@ def create_app() -> web.Application:
     app.router.add_post("/run", handle_run)
     app.router.add_post("/runsync", handle_runsync)
     app.router.add_get("/status/{job_id}", handle_status)
+    app.router.add_get("/events/{job_id}", handle_events)
     app.router.add_post("/cancel/{job_id}", handle_cancel)
+    app.router.add_post("/free", handle_free)
+    app.router.add_get("/logs", handle_logs)
+    app.router.add_get("/logs/stream", handle_logs_stream)
+    app.router.add_post("/maintenance/update-models", handle_maintenance_update_models)
+    app.router.add_get("/maintenance/status", handle_maintenance_status)
     app.router.add_get("/health", handle_health)
     app.router.add_get("/object_info", handle_object_info)
     app.router.add_get("/object_info/{node_class}", handle_object_info)
