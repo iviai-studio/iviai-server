@@ -564,42 +564,175 @@ def _make_progress_emitter(job: dict[str, Any]):
     return emit
 
 
+def _detect_media_mime(data: bytes, hint: str | None = None) -> tuple[str, str]:
+    """Sniff magic bytes to return (mime_type, media_type)."""
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp", "image"
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png", "image"
+    if data.startswith(b"\xff\xd8"):
+        return "image/jpeg", "image"
+    if len(data) >= 12 and data[4:8] == b"ftyp":
+        return "video/mp4", "video"
+    if data.startswith(b"\x1a\x45\xdf\xa3"):
+        return "video/webm", "video"
+    if hint and ("mp4" in hint or "webm" in hint):
+        return hint, "video"
+    return (hint or "image/jpeg"), "image"
+
+
+def _parse_comfy_binary_preview(raw: bytes) -> tuple[bytes, str, str, dict[str, Any]] | None:
+    """Parse ComfyUI binary WS frame (type 1 PREVIEW_IMAGE or type 4 PREVIEW_IMAGE_WITH_METADATA)."""
+    import struct
+    if not raw or len(raw) <= 8:
+        return None
+    ev_type, second = struct.unpack(">II", raw[:8])
+    meta: dict[str, Any] = {}
+    if ev_type == 1:
+        img_bytes = raw[8:]
+        hint = {1: "image/jpeg", 2: "image/png", 3: "image/webp"}.get(second)
+        mime_type, media_type = _detect_media_mime(img_bytes, hint)
+        return img_bytes, mime_type, media_type, meta
+    if ev_type == 4:
+        meta_end = 8 + second
+        if meta_end >= len(raw):
+            return None
+        try:
+            parsed = json.loads(raw[8:meta_end].decode("utf-8", errors="replace"))
+            if isinstance(parsed, dict):
+                meta = parsed
+        except Exception:
+            meta = {}
+        img_bytes = raw[meta_end:]
+        mime_type, media_type = _detect_media_mime(img_bytes, meta.get("mime_type"))
+        return img_bytes, mime_type, media_type, meta
+    return None
+
+
+def _build_contact_sheet(data: bytes, max_frames: int = 4) -> bytes | None:
+    """Build a 2x2 JPEG contact sheet from an animated WebP/GIF when n_frames > 1."""
+    try:
+        import io
+        from PIL import Image
+
+        with Image.open(io.BytesIO(data)) as im:
+            n_frames = getattr(im, "n_frames", 1)
+            if n_frames <= 1:
+                return None
+            indices = sorted({int(i * (n_frames - 1) / max(1, max_frames - 1)) for i in range(min(max_frames, n_frames))})
+            frames: list[Image.Image] = []
+            for idx in indices:
+                im.seek(idx)
+                frames.append(im.convert("RGB"))
+            if len(frames) <= 1:
+                return None
+            w, h = frames[0].size
+            cols = 2
+            rows = (len(frames) + 1) // 2
+            sheet = Image.new("RGB", (w * cols, h * rows))
+            for i, fr in enumerate(frames):
+                sheet.paste(fr, ((i % cols) * w, (i // cols) * h))
+            buf = io.BytesIO()
+            sheet.save(buf, format="JPEG", quality=82)
+            return buf.getvalue()
+    except Exception:
+        return None
+
+
 def _inject_live_preview(
     prompt: dict[str, Any],
     live_preview_cfg: dict[str, Any] | None,
     object_info: dict[str, Any] | None,
 ) -> dict[str, Any]:
-    """Non-destructively inject ModelPreviewOverrideKJ in-memory when configured and supported."""
+    """Non-destructively inject ModelPreviewOverrideKJ in-memory when configured or in auto mode."""
     import copy
     cloned = copy.deepcopy(prompt)
-    if not isinstance(live_preview_cfg, dict) or not live_preview_cfg.get("enabled"):
+    if isinstance(live_preview_cfg, dict) and live_preview_cfg.get("enabled") is False:
         return cloned
-    if live_preview_cfg.get("mode") != "video_kj":
+    mode = str((live_preview_cfg or {}).get("mode") or "auto").strip().lower()
+    if mode not in ("auto", "video_kj"):
         return cloned
     if not isinstance(object_info, dict) or "ModelPreviewOverrideKJ" not in object_info:
-        print("[handler] ModelPreviewOverrideKJ not in object_info — falling back to default preview", flush=True)
+        if mode == "video_kj":
+            print("[handler] ModelPreviewOverrideKJ not in object_info — falling back to default preview", flush=True)
         return cloned
 
-    target_id = str(live_preview_cfg.get("target_node_id") or "").strip()
-    model_input = str(live_preview_cfg.get("model_input") or "model").strip()
-    taehv_model = str(live_preview_cfg.get("taehv_model") or "taeh3.safetensors").strip()
-    target_node = cloned.get(target_id)
-    if not isinstance(target_node, dict):
-        return cloned
-    inputs = target_node.get("inputs")
-    if not isinstance(inputs, dict) or not isinstance(inputs.get(model_input), list):
+    # Find target sampler's MODEL link (direct or via SamplerCustomAdvanced -> guider -> model)
+    target_id = str((live_preview_cfg or {}).get("target_node_id") or "").strip()
+    model_input = str((live_preview_cfg or {}).get("model_input") or "model").strip()
+
+    def _find_model_holder(nid: str) -> tuple[dict[str, Any], str] | None:
+        node = cloned.get(nid)
+        if not isinstance(node, dict):
+            return None
+        ins = node.get("inputs")
+        if not isinstance(ins, dict):
+            return None
+        if isinstance(ins.get(model_input), list):
+            return ins, model_input
+        guider_link = ins.get("guider")
+        if isinstance(guider_link, list) and guider_link:
+            g_node = cloned.get(str(guider_link[0]))
+            if isinstance(g_node, dict) and isinstance(g_node.get("inputs"), dict):
+                g_ins = g_node["inputs"]
+                if isinstance(g_ins.get("model"), list):
+                    return g_ins, "model"
+        return None
+
+    holder: tuple[dict[str, Any], str] | None = _find_model_holder(target_id) if target_id else None
+    if holder is None and mode == "auto":
+        for nid, node in cloned.items():
+            if not isinstance(node, dict):
+                continue
+            ct = str(node.get("class_type") or "")
+            if "Sampler" in ct or ct.startswith("KSampler"):
+                holder = _find_model_holder(str(nid))
+                if holder is not None:
+                    break
+    if holder is None:
         return cloned
 
-    orig_model_link = inputs[model_input]
+    holder_inputs, holder_key = holder
+    orig_model_link = holder_inputs[holder_key]
+
+    # Build inputs dynamically from object_info["ModelPreviewOverrideKJ"]
+    kj_spec = (object_info.get("ModelPreviewOverrideKJ") or {}).get("input") or {}
+    kj_inputs: dict[str, Any] = {"model": orig_model_link}
+    preferred_taehv = str((live_preview_cfg or {}).get("taehv_model") or "").strip()
+    if not preferred_taehv:
+        prompt_blob = json.dumps(cloned).lower()
+        preferred_taehv = "taeltx2_3.safetensors" if "ltx" in prompt_blob else "taeh3.safetensors"
+
+    for sec in ("required", "optional"):
+        sec_dict = kj_spec.get(sec)
+        if not isinstance(sec_dict, dict):
+            continue
+        for wname, wspec in sec_dict.items():
+            if wname == "model":
+                continue
+            choices = _extract_combo_choices(wspec)
+            if choices is not None:
+                if preferred_taehv and preferred_taehv in choices:
+                    kj_inputs[wname] = preferred_taehv
+                else:
+                    stem = preferred_taehv.split(".")[0].lower()
+                    matched = next((c for c in choices if stem in c.lower()), None)
+                    if matched:
+                        kj_inputs[wname] = matched
+                    elif sec == "required" and choices:
+                        kj_inputs[wname] = choices[0]
+            elif isinstance(wspec, list) and len(wspec) >= 2 and isinstance(wspec[1], dict) and "default" in wspec[1]:
+                kj_inputs[wname] = wspec[1]["default"]
+
+    if "taehv_model" not in kj_inputs and "taehv" not in kj_inputs and preferred_taehv:
+        kj_inputs["taehv_model"] = preferred_taehv
+
     override_id = "_fh_preview_kj"
     cloned[override_id] = {
         "class_type": "ModelPreviewOverrideKJ",
-        "inputs": {
-            "model": orig_model_link,
-            "taehv_model": taehv_model,
-        },
+        "inputs": kj_inputs,
     }
-    inputs[model_input] = [override_id, 0]
+    holder_inputs[holder_key] = [override_id, 0]
     return cloned
 
 
@@ -648,7 +781,13 @@ class _PreviewReporter:
             data, mime_type, media_type, meta = item
             self.seq += 1
             seq = self.seq
-            ext = "mp4" if "mp4" in mime_type else ("webp" if "webp" in mime_type else "jpg")
+            ext = (
+                "mp4" if "mp4" in mime_type
+                else "webm" if "webm" in mime_type
+                else "webp" if "webp" in mime_type
+                else "png" if "png" in mime_type
+                else "jpg"
+            )
             preview_obj: dict[str, Any] = {
                 "seq": seq,
                 "media_type": media_type,
@@ -759,19 +898,27 @@ async def _queue_and_wait(
                         break
 
                     if msg.type == aiohttp.WSMsgType.BINARY:
-                        if preview_reporter is not None and len(msg.data) > 8:
-                            # ComfyUI binary preview frame: 4-byte event type + 4-byte format + image bytes
-                            preview_reporter.submit(
-                                msg.data[8:],
-                                mime_type="image/jpeg",
-                                media_type="image",
-                                meta={
-                                    "stage": "sampling",
-                                    "node_id": current_node_id or None,
-                                    "node_type": current_node_type or None,
-                                    **last_step_info,
-                                },
-                            )
+                        if preview_reporter is not None:
+                            parsed_bin = _parse_comfy_binary_preview(msg.data)
+                            if parsed_bin is not None:
+                                img_bytes, mime_type, media_type, bin_meta = parsed_bin
+                                if (live_preview_cfg or {}).get("contact_sheet") and mime_type in ("image/webp", "image/gif"):
+                                    sheet = await asyncio.to_thread(_build_contact_sheet, img_bytes)
+                                    if sheet:
+                                        img_bytes = sheet
+                                        mime_type = "image/jpeg"
+                                        media_type = "image"
+                                preview_reporter.submit(
+                                    img_bytes,
+                                    mime_type=mime_type,
+                                    media_type=media_type,
+                                    meta={
+                                        "stage": "sampling",
+                                        "node_id": str(bin_meta.get("node_id") or current_node_id or "") or None,
+                                        "node_type": current_node_type or None,
+                                        **last_step_info,
+                                    },
+                                )
                         continue
 
                     if msg.type != aiohttp.WSMsgType.TEXT:
@@ -899,8 +1046,16 @@ async def _queue_and_wait(
                                     "nodes_total": nodes_total,
                                     "early_texts": {label: str(texts_list[0])},
                                 })
+                        ex_ct = str((prompt.get(ex_nid) or {}).get("class_type") or "")
                         inter_nodes = (live_preview_cfg or {}).get("intermediate_nodes") or []
-                        if preview_reporter is not None and ex_nid and ex_nid in [str(x) for x in inter_nodes]:
+                        auto_inter = (
+                            not inter_nodes
+                            and (
+                                ex_ct == "PreviewImage"
+                                or (ex_ct in ("VHS_VideoCombine", "SaveImage") and len(done_nodes) < nodes_total)
+                            )
+                        )
+                        if preview_reporter is not None and ex_nid and (ex_nid in [str(x) for x in inter_nodes] or auto_inter):
                             for k in ("videos", "gifs", "images"):
                                 items = out_obj.get(k) or []
                                 if items and isinstance(items[0], dict) and items[0].get("filename"):

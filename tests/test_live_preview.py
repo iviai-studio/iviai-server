@@ -176,3 +176,53 @@ def test_ws_kj_preview_override_and_executed_intermediate(monkeypatch):
     assert submitted[0][2] == "video"
     assert submitted[1][0] == b"INTERPNG"
     assert any(ev.get("early_texts") == {"Final prompt": "Expanded prompt"} for ev in progress_events)
+
+
+def test_parse_comfy_binary_preview_type1_and_type4_webp():
+    import json
+    import struct
+
+    webp_bytes = b"RIFF\x00\x00\x00\x00WEBPVP8 "
+    frame_t1 = struct.pack(">II", 1, 3) + webp_bytes
+    parsed1 = worker._parse_comfy_binary_preview(frame_t1)
+    assert parsed1 is not None
+    assert parsed1[0] == webp_bytes
+    assert parsed1[1] == "image/webp"
+    assert parsed1[2] == "image"
+
+    meta_bytes = json.dumps({"node_id": "36", "prompt_id": "p1"}).encode("utf-8")
+    frame_t4 = struct.pack(">II", 4, len(meta_bytes)) + meta_bytes + webp_bytes
+    parsed4 = worker._parse_comfy_binary_preview(frame_t4)
+    assert parsed4 is not None
+    assert parsed4[0] == webp_bytes
+    assert parsed4[1] == "image/webp"
+    assert parsed4[3]["node_id"] == "36"
+
+
+def test_inject_live_preview_auto_mode_sampler_custom_advanced():
+    graph = {
+        "8": {"class_type": "UNETLoader", "inputs": {"unet_name": "PRISM_DMAD_PDMD_int8.safetensors"}},
+        "33": {"class_type": "CFGGuider", "inputs": {"model": ["8", 0]}},
+        "36": {"class_type": "SamplerCustomAdvanced", "inputs": {"guider": ["33", 0]}},
+    }
+    snapshot = copy.deepcopy(graph)
+    obj_info = {
+        "ModelPreviewOverrideKJ": {
+            "input": {
+                "required": {
+                    "model": ["MODEL"],
+                    "taehv_model": [["taeltx2_3.safetensors", "taeh3.safetensors"]],
+                }
+            }
+        }
+    }
+    res = worker._inject_live_preview(graph, None, obj_info)
+    assert graph == snapshot
+    assert "_fh_preview_kj" in res
+    assert res["_fh_preview_kj"]["inputs"]["model"] == ["8", 0]
+    assert res["_fh_preview_kj"]["inputs"]["taehv_model"] == "taeh3.safetensors"
+    assert res["33"]["inputs"]["model"] == ["_fh_preview_kj", 0]
+
+
+def test_build_contact_sheet_single_frame_returns_none():
+    assert worker._build_contact_sheet(b"not-an-image") is None
