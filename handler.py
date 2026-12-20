@@ -564,6 +564,22 @@ def _make_progress_emitter(job: dict[str, Any]):
     return emit
 
 
+def _has_valid_media_magic(data: bytes) -> bool:
+    if not data or len(data) < 6:
+        return False
+    if data.startswith(b"\xff\xd8") or data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return True
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return True
+    if data.startswith((b"GIF87a", b"GIF89a")):
+        return True
+    if len(data) >= 12 and data[4:8] == b"ftyp":
+        return True
+    if data.startswith(b"\x1a\x45\xdf\xa3"):
+        return True
+    return False
+
+
 def _detect_media_mime(data: bytes, hint: str | None = None) -> tuple[str, str]:
     """Sniff magic bytes to return (mime_type, media_type)."""
     if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
@@ -590,6 +606,8 @@ def _parse_comfy_binary_preview(raw: bytes) -> tuple[bytes, str, str, dict[str, 
     meta: dict[str, Any] = {}
     if ev_type == 1:
         img_bytes = raw[8:]
+        if not _has_valid_media_magic(img_bytes):
+            return None
         hint = {1: "image/jpeg", 2: "image/png", 3: "image/webp"}.get(second)
         mime_type, media_type = _detect_media_mime(img_bytes, hint)
         return img_bytes, mime_type, media_type, meta
@@ -604,6 +622,8 @@ def _parse_comfy_binary_preview(raw: bytes) -> tuple[bytes, str, str, dict[str, 
         except Exception:
             meta = {}
         img_bytes = raw[meta_end:]
+        if not _has_valid_media_magic(img_bytes):
+            return None
         mime_type, media_type = _detect_media_mime(img_bytes, meta.get("mime_type"))
         return img_bytes, mime_type, media_type, meta
     return None
@@ -679,25 +699,39 @@ def _inject_live_preview(
                     return g_ins, "model"
         return None
 
-    holder: tuple[dict[str, Any], str] | None = _find_model_holder(target_id) if target_id else None
-    if holder is None and mode == "auto":
+    holders: list[tuple[dict[str, Any], str]] = []
+    if target_id:
+        h = _find_model_holder(target_id)
+        if h is not None:
+            holders.append(h)
+    elif mode == "auto":
+        seen_holders: set[tuple[int, str]] = set()
         for nid, node in cloned.items():
             if not isinstance(node, dict):
                 continue
             ct = str(node.get("class_type") or "")
             if "Sampler" in ct or ct.startswith("KSampler"):
-                holder = _find_model_holder(str(nid))
-                if holder is not None:
-                    break
-    if holder is None:
+                h = _find_model_holder(str(nid))
+                if h is not None:
+                    sig = (id(h[0]), h[1])
+                    if sig not in seen_holders:
+                        seen_holders.add(sig)
+                        holders.append(h)
+    if not holders:
         return cloned
 
-    holder_inputs, holder_key = holder
-    orig_model_link = holder_inputs[holder_key]
+    # Group holders by their model link so samplers sharing the same model share one override node
+    grouped: dict[tuple[Any, ...], list[tuple[dict[str, Any], str]]] = {}
+    for h_inputs, h_key in holders:
+        link = h_inputs[h_key]
+        if isinstance(link, list):
+            grouped.setdefault(tuple(link), []).append((h_inputs, h_key))
+    if not grouped:
+        return cloned
 
     # Build inputs dynamically from object_info["ModelPreviewOverrideKJ"]
     kj_spec = (object_info.get("ModelPreviewOverrideKJ") or {}).get("input") or {}
-    kj_inputs: dict[str, Any] = {"model": orig_model_link}
+    kj_inputs: dict[str, Any] = {}
     preferred_taehv = str((live_preview_cfg or {}).get("taehv_model") or "").strip()
     if not preferred_taehv:
         prompt_blob = json.dumps(cloned).lower()
@@ -743,12 +777,16 @@ def _inject_live_preview(
             flush=True,
         )
 
-    override_id = "_fh_preview_kj"
-    cloned[override_id] = {
-        "class_type": "ModelPreviewOverrideKJ",
-        "inputs": kj_inputs,
-    }
-    holder_inputs[holder_key] = [override_id, 0]
+    for idx, (link_tuple, group_holders) in enumerate(grouped.items(), start=1):
+        node_inputs = dict(kj_inputs)
+        node_inputs["model"] = list(link_tuple)
+        override_id = "_fh_preview_kj" if idx == 1 else f"_fh_preview_kj_{idx}"
+        cloned[override_id] = {
+            "class_type": "ModelPreviewOverrideKJ",
+            "inputs": node_inputs,
+        }
+        for h_inputs, h_key in group_holders:
+            h_inputs[h_key] = [override_id, 0]
     return cloned
 
 
@@ -995,8 +1033,9 @@ async def _queue_and_wait(
                             "message": f"{ntype or 'Sampling'} · {val}/{max_v}",
                         }
                         if on_progress:
+                            stage = "sampling" if ("Sampler" in ntype or ntype.startswith("KSampler")) else "executing"
                             on_progress({
-                                "stage": "sampling",
+                                "stage": stage,
                                 "node_id": nid or None,
                                 "node_type": ntype or None,
                                 "step": val,

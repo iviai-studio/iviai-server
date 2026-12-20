@@ -259,3 +259,30 @@ def test_inject_live_preview_sets_kjnodes_multiframe_inputs():
     assert kj_in["suppress_default_preview"] is True
     assert kj_in["tiny_vae"] == "taeh3.safetensors"
     assert "taehv_model" not in kj_in
+
+
+def test_inject_live_preview_wires_all_samplers_in_twopass():
+    graph = {
+        "8": {"class_type": "UNETLoader", "inputs": {"unet_name": "PRISM.safetensors"}},
+        "33": {"class_type": "BasicGuider", "inputs": {"model": ["8", 0]}},
+        "36": {"class_type": "SamplerCustomAdvanced", "inputs": {"guider": ["33", 0]}},
+        "43": {"class_type": "BasicGuider", "inputs": {"model": ["8", 0]}},
+        "46": {"class_type": "SamplerCustomAdvanced", "inputs": {"guider": ["43", 0]}},
+    }
+    obj_info = {"ModelPreviewOverrideKJ": {"input": {"required": {"model": ["MODEL"]}}}}
+    res = worker._inject_live_preview(graph, None, obj_info)
+    assert res["33"]["inputs"]["model"] == ["_fh_preview_kj", 0]
+    assert res["43"]["inputs"]["model"] == ["_fh_preview_kj", 0]
+    assert res["_fh_preview_kj"]["inputs"]["model"] == ["8", 0]
+
+
+def test_parse_comfy_binary_preview_rejects_invalid_magic():
+    import struct
+
+    bad_type1 = struct.pack(">II", 1, 1) + b"not-an-image-payload"
+    assert worker._parse_comfy_binary_preview(bad_type1) is None
+
+    good_type1 = struct.pack(">II", 1, 1) + b"\xff\xd8\xff\xe0\x00\x10JFIF"
+    parsed = worker._parse_comfy_binary_preview(good_type1)
+    assert parsed is not None
+    assert parsed[1] == "image/jpeg"
