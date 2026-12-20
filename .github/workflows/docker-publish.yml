@@ -2,15 +2,8 @@ name: Build and Publish Docker Image
 
 on:
   push:
-    branches:
-      - main
     tags:
       - "v*"
-    paths-ignore:
-      - "README.md"
-      - "CHANGELOG.md"
-      - ".runpod/**"
-      - "docs/**"
   workflow_dispatch:
     inputs:
       model_profiles:
