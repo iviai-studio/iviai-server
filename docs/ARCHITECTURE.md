@@ -41,3 +41,9 @@ flowchart TD
 - Controlled via `MODEL_PROFILES` (default `core,mmh3`), selecting atomic manifests under `manifests/<profile>.txt` (`core`, `mmh3`, `qwen21`, `krea2`, `pimpmypony`, `ltx25`) plus the `qwen-all` shortcut (`qwen21,krea2,pimpmypony`).
 - `populate-volume.sh`, `update-models.sh`, and `handler.py` expand aliases and deduplicate profile names and `<subdir>\t<filename>` manifest entries.
 - `update-models.sh` supports `models-deprecated.txt` pre-download GC, `--prune-models` (moving unreferenced models to `models/.trash/`), and `--clean-cache`.
+
+## Base Image & Runtime Stack
+
+- Built on top of the self-maintained sibling image `marcoscmonteiro/runpod-forgehub-base:cu130-pt210` (Ubuntu `24.04`, Python `3.12`, `cuda-minimal-build-13-0`, PyTorch `2.10.0+cu130`, ComfyUI `v0.49.3` baked at `/opt/comfyui-baked`, `sageattention==1.0.6`, `tensorrt_cu13==10.15.1.29`, `polygraphy==0.49.14`, and prebuilt `JamePeng/llama-cpp-python` `0.4.11+cu130`).
+- `/opt/comfyui-runtime-constraints.txt` pins `torch`, `torchvision`, and `torchaudio` and is enforced via `-c` during custom-node and SDK `pip install` steps in `Dockerfile`.
+- Runtime libraries (`torch`, `nvidia-*`, `tensorrt_cu13_libs`, `cuda-minimal-build-13-0`) stay baked in the container image on local disk rather than on the Network Volume to avoid FUSE import hangs and ABI drift; only model weights (`.safetensors`, `.gguf`, `.onnx`) live on the Network Volume.

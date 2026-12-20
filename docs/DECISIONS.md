@@ -123,3 +123,21 @@
   2. Connect `_queue_and_wait()` to ComfyUI `/ws` before `POST /prompt`, falling back silently to `/history/{prompt_id}` polling if WS disconnects.
   3. Use a keep-latest `_PreviewReporter` with a 512 KB hybrid cutoff (inline `b64` vs S3/Pod `/files` offload) and non-destructive in-memory `ModelPreviewOverrideKJ` injection.
   4. Redact secret env vars and token patterns in `/logs` and `/logs/stream`, and block `POST /maintenance/update-models` with HTTP `409` when `VOLUME_READ_ONLY=true`.
+
+## ADR-016: Self-Maintained Base Image (`runpod-forgehub-base:cu130-pt210`) & Runtime Upgrade Risk Analysis
+
+- **Date:** 2026-12-20
+- **Status:** Accepted
+- **Context:** `runpod-forgehub` previously depended on the third-party rolling tag `huchukato/comfyui-base:cu130` (Ubuntu 24.04, Python 3.12, CUDA 13.0, PyTorch `2.10.0+cu130`, ComfyUI `v0.49.3`), which bundled unused Pod tools (JupyterLab, `jupyterlab_nvdashboard`, FileBrowser, `/start.sh`) and coupled ComfyUI/PyTorch/CUDA lifecycle and supply-chain stability to an external repository. Additionally, we evaluated image size reduction options (`tensorrt_cu13_libs`, `cuda-minimal-build-13-0`, Two-Pass Latent Upscaling vs. TensorRT nodes) and upgrading PyTorch/CUDA (`2.14.1+cu130`, `2.15.0+cu132`, `2.16.0+cu132`).
+- **Decision:**
+  1. **Self-maintained base image:** Create a sibling repository `marcoscmonteiro/runpod-forgehub-base` (dual-published to Docker Hub and GHCR, ~7.8 GB) with 1:1 runtime parity (`Ubuntu 24.04`, `Python 3.12`, `cuda-minimal-build-13-0`, `torch==2.10.0+cu130`, `torchvision==0.25.0+cu130`, `torchaudio==2.10.0+cu130`, `ComfyUI v0.49.3`, `sageattention==1.0.6`, `tensorrt_cu13==10.15.1.29`, `polygraphy==0.49.14`, and prebuilt `JamePeng/llama-cpp-python` `0.4.11+cu130`), stripping JupyterLab and FileBrowser.
+  2. **Switch `runpod-forgehub` base & enforce constraints:** Update `Dockerfile` to `FROM marcoscmonteiro/runpod-forgehub-base:cu130-pt210` and pass `-c /opt/comfyui-runtime-constraints.txt` to custom-node and SDK `pip install` calls to prevent accidental PyTorch upgrades.
+  3. **Keep `tensorrt_cu13_libs` and `cuda-minimal-build-13-0` in the image (not Network Storage):**
+     - Moving `tensorrt_cu13_libs` (~1.5–2 GB) to Network Storage is rejected due to FUSE import latency/hangs and strict ABI/version coupling with the container runtime.
+     - While MiniMax H3 Two-Pass (2D Latent Upscaler + 2nd DiT pass) supersedes `ComfyUI-Upscaler-TensorRT-Auto` for spatial quality within generation, it does **not** replace `ComfyUI-RIFE-TensorRT-Auto` (temporal FPS interpolation); because both nodes share identical TensorRT/CUDA dependencies, removing only the upscaler saves `< 1 MB`.
+     - Removing `cuda-minimal-build-13-0` saves only ~250–350 MB compressed while breaking explicit system CUDA toolkit requirements of the TensorRT auto-nodes and JIT C++/CUDA extensions.
+  4. **Defer PyTorch/CUDA upgrades with clear risk tiers:**
+     - `cu130-pt214` (`torch==2.14.1+cu130`, `torchvision==0.29.1+cu130`, no `torchaudio` wheel on `cu130` after `2.11.0`): **Low risk** — preserves RunPod `13.0`–`13.4` host compatibility and `torch.jit`, while adding FlashAttention-4 and NVGEMM/CuTeDSL for Blackwell/NVFP4. Recommended next step when ready.
+     - `cu132-pt215` (`torch==2.15.0+cu132`): **Medium risk** — drops RunPod `13.0`/`13.1` hosts and `torchaudio` wheels, but keeps `torch.jit` (`FutureWarning`) and improves Blackwell NVFP4 decode.
+     - `cu132-pt216` (`torch==2.16.0+cu132`): **High risk** — removes `torch.jit` (`script`, `trace`, `load`, `save`, `freeze`) and TorchScript `torch.load`, risking runtime breaks in legacy custom nodes (`Impact-Pack`/SAM/Ultralytics, `Easy-Use`, `kornia`, `spandrel`).
+- **Consequences:** Full ownership of the base runtime lifecycle, fewer dependency conflicts and CVEs without JupyterLab/FileBrowser, protection against silent PyTorch overwrites, and a parameterized `workflow_dispatch` path in `runpod-forgehub-base` for future parallel testing (`cu130-pt214`).
