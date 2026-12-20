@@ -1,5 +1,5 @@
 # runpod-forgehub — V2-only multi-model ComfyUI dual-mode worker (Serverless + Pod, CUDA 13.0)
-FROM huchukato/comfyui-base:cu130
+FROM marcoscmonteiro/runpod-forgehub-base:cu130-pt210
 
 ENV GIT_TERMINAL_PROMPT=0
 
@@ -48,11 +48,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends libgl1 libglib2
 RUN bash -c 'cd /opt/comfyui-baked/custom_nodes && for node_dir in */; do \
         if [ -f "$node_dir/requirements.txt" ]; then \
             echo "Installing requirements for $node_dir..." && \
-            pip install --no-cache-dir -r "$node_dir/requirements.txt" || echo "Failed to install requirements for $node_dir"; \
+            pip install --no-cache-dir -c /opt/comfyui-runtime-constraints.txt -r "$node_dir/requirements.txt" || echo "Failed to install requirements for $node_dir"; \
         fi; \
     done' && \
     pip install --no-cache-dir --no-deps "transformers>=5.2.0" && \
-    pip install --no-cache-dir 'runpod>=1.12' aiohttp requests boto3 "huggingface_hub[cli]" hf_transfer && \
+    pip install --no-cache-dir -c /opt/comfyui-runtime-constraints.txt 'runpod>=1.12' aiohttp requests boto3 "huggingface_hub[cli]" hf_transfer && \
     pip cache purge && \
     find /usr /opt -name build_sam.py -exec sed -i 's|torch\.load(f)|torch.load(f, weights_only=False)|' {} + 2>/dev/null || true
 
