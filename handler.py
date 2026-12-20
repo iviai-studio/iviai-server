@@ -732,15 +732,17 @@ def _inject_live_preview(
     # Build inputs dynamically from object_info["ModelPreviewOverrideKJ"]
     kj_spec = (object_info.get("ModelPreviewOverrideKJ") or {}).get("input") or {}
     kj_inputs: dict[str, Any] = {}
+    prompt_blob = json.dumps(cloned).lower()
     preferred_taehv = str((live_preview_cfg or {}).get("taehv_model") or "").strip()
     if not preferred_taehv:
-        prompt_blob = json.dumps(cloned).lower()
         preferred_taehv = "taeltx2_3.safetensors" if "ltx" in prompt_blob else "taeh3.safetensors"
 
+    all_kj_fields: set[str] = set()
     for sec in ("required", "optional"):
         sec_dict = kj_spec.get(sec)
         if not isinstance(sec_dict, dict):
             continue
+        all_kj_fields.update(sec_dict.keys())
         for wname, wspec in sec_dict.items():
             if wname == "model":
                 continue
@@ -761,10 +763,59 @@ def _inject_live_preview(
     if not kj_spec and preferred_taehv:
         kj_inputs["taehv_model"] = preferred_taehv
     else:
+        if "audio_vae" in all_kj_fields:
+            audio_vae_link: list[Any] | None = None
+            for node in cloned.values():
+                if isinstance(node, dict) and node.get("class_type") == "VAEDecodeAudio":
+                    vlink = (node.get("inputs") or {}).get("vae")
+                    if isinstance(vlink, list) and len(vlink) == 2:
+                        audio_vae_link = list(vlink)
+                        break
+            if audio_vae_link is None:
+                for nid, node in cloned.items():
+                    if isinstance(node, dict) and node.get("class_type") == "VAELoader":
+                        vname = str((node.get("inputs") or {}).get("vae_name") or "").lower()
+                        if "audio" in vname:
+                            audio_vae_link = [str(nid), 0]
+                            break
+            if audio_vae_link is not None:
+                kj_inputs["audio_vae"] = audio_vae_link
+
+        if "ltx" in prompt_blob and "vae" in all_kj_fields:
+            taeltx_link: list[Any] | None = None
+            for nid, node in cloned.items():
+                if isinstance(node, dict) and node.get("class_type") == "VAELoader":
+                    vname = str((node.get("inputs") or {}).get("vae_name") or "").lower()
+                    if "taeltx" in vname:
+                        taeltx_link = [str(nid), 0]
+                        break
+            if taeltx_link is None:
+                vae_loader_req = (((object_info.get("VAELoader") or {}).get("input") or {}).get("required") or {})
+                vae_choices = _extract_combo_choices(vae_loader_req.get("vae_name")) or []
+                matched_taeltx = next((c for c in vae_choices if "taeltx" in str(c).lower()), None)
+                if matched_taeltx:
+                    cloned["_fh_preview_taeltx"] = {
+                        "class_type": "VAELoader",
+                        "inputs": {"vae_name": matched_taeltx},
+                    }
+                    taeltx_link = ["_fh_preview_taeltx", 0]
+            if taeltx_link is not None:
+                kj_inputs["vae"] = taeltx_link
+
         if "preview_frames" in kj_inputs:
-            kj_inputs["preview_frames"] = int((live_preview_cfg or {}).get("preview_frames") or 24)
+            kj_inputs["preview_frames"] = int((live_preview_cfg or {}).get("preview_frames") or 240)
         if "preview_fps" in kj_inputs:
-            kj_inputs["preview_fps"] = int((live_preview_cfg or {}).get("preview_fps") or 12)
+            cfg_fps = (live_preview_cfg or {}).get("preview_fps")
+            if cfg_fps:
+                kj_inputs["preview_fps"] = int(cfg_fps)
+            elif "ltx" in prompt_blob:
+                kj_inputs["preview_fps"] = 16 if "vae" in kj_inputs else 3
+            elif "taeh3" in str(kj_inputs.get("tiny_vae") or "").lower() or any(
+                k in prompt_blob for k in ("minimax", "prism", "h3")
+            ):
+                kj_inputs["preview_fps"] = 7
+            else:
+                kj_inputs["preview_fps"] = 6
         if "max_resolution" in kj_inputs:
             kj_inputs["max_resolution"] = int((live_preview_cfg or {}).get("max_resolution") or 512)
         if "jpeg_quality" in kj_inputs:
@@ -773,7 +824,8 @@ def _inject_live_preview(
             kj_inputs["suppress_default_preview"] = True
         print(
             f"[handler] injected ModelPreviewOverrideKJ (preview_frames={kj_inputs.get('preview_frames')}, "
-            f"tiny_vae={kj_inputs.get('tiny_vae')})",
+            f"preview_fps={kj_inputs.get('preview_fps')}, tiny_vae={kj_inputs.get('tiny_vae')}, "
+            f"audio_vae={'yes' if 'audio_vae' in kj_inputs else 'no'})",
             flush=True,
         )
 
@@ -1047,6 +1099,8 @@ async def _queue_and_wait(
                             })
                     elif ev_type == "kj_preview_override":
                         if preview_reporter is not None:
+                            if data.get("step") == 0 and getattr(preview_reporter, "seq", 0) > 0:
+                                continue
                             b64_data = (
                                 data.get("image")
                                 or data.get("b64")

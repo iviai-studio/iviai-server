@@ -253,12 +253,58 @@ def test_inject_live_preview_sets_kjnodes_multiframe_inputs():
     }
     res = worker._inject_live_preview(graph, None, obj_info)
     kj_in = res["_fh_preview_kj"]["inputs"]
-    assert kj_in["preview_frames"] == 24
-    assert kj_in["preview_fps"] == 12
+    assert kj_in["preview_frames"] == 240
+    assert kj_in["preview_fps"] == 7
     assert kj_in["max_resolution"] == 512
     assert kj_in["suppress_default_preview"] is True
     assert kj_in["tiny_vae"] == "taeh3.safetensors"
     assert "taehv_model" not in kj_in
+
+
+def test_inject_live_preview_autowires_audio_vae_and_ltx_taeltx():
+    h3_graph = {
+        "4": {"class_type": "VAELoader", "inputs": {"vae_name": "minimax_h3_audio_vae_fp32.safetensors"}},
+        "8": {"class_type": "UNETLoader", "inputs": {"unet_name": "PRISM_DMAD_PDMD_int8.safetensors"}},
+        "33": {"class_type": "BasicGuider", "inputs": {"model": ["8", 0]}},
+        "36": {"class_type": "SamplerCustomAdvanced", "inputs": {"guider": ["33", 0]}},
+        "51": {"class_type": "VAEDecodeAudio", "inputs": {"samples": ["36", 1], "vae": ["4", 0]}},
+    }
+    obj_info = {
+        "ModelPreviewOverrideKJ": {
+            "input": {
+                "required": {
+                    "model": ["MODEL"],
+                    "preview_frames": ["INT", {"default": 1}],
+                    "preview_fps": ["INT", {"default": 12}],
+                },
+                "optional": {
+                    "vae": ["VAE"],
+                    "tiny_vae": [["none", "taeh3.safetensors"]],
+                    "audio_vae": ["VAE"],
+                },
+            }
+        },
+        "VAELoader": {
+            "input": {
+                "required": {
+                    "vae_name": [["taeltx2_3.safetensors", "minimax_h3_audio_vae_fp32.safetensors"]],
+                }
+            }
+        },
+    }
+    res_h3 = worker._inject_live_preview(h3_graph, None, obj_info)
+    assert res_h3["_fh_preview_kj"]["inputs"]["audio_vae"] == ["4", 0]
+    assert res_h3["_fh_preview_kj"]["inputs"]["preview_frames"] == 240
+    assert res_h3["_fh_preview_kj"]["inputs"]["preview_fps"] == 7
+
+    ltx_graph = {
+        "8": {"class_type": "UNETLoader", "inputs": {"unet_name": "ltx-2.3-dev.safetensors"}},
+        "10": {"class_type": "KSampler", "inputs": {"model": ["8", 0]}},
+    }
+    res_ltx = worker._inject_live_preview(ltx_graph, None, obj_info)
+    assert "_fh_preview_taeltx" in res_ltx
+    assert res_ltx["_fh_preview_kj"]["inputs"]["vae"] == ["_fh_preview_taeltx", 0]
+    assert res_ltx["_fh_preview_kj"]["inputs"]["preview_fps"] == 16
 
 
 def test_inject_live_preview_wires_all_samplers_in_twopass():
