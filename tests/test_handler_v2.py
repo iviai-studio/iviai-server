@@ -646,3 +646,51 @@ def test_set_loader_image_preserves_load_image_mini_state_json():
     plain_inp = {"image": "old.jpg", "LoadImageMiniState": "old.jpg"}
     worker._set_loader_image(plain_inp, "new_1.png")
     assert plain_inp["LoadImageMiniState"] == "new_1.png"
+
+
+def test_fill_missing_required_defaults_populates_scalar_widgets_only():
+    prompt = {
+        "1": {
+            "class_type": "QwenVL_Unified",
+            "inputs": {"prompt": "hello", "image": ["2", 0]},
+        }
+    }
+    object_info = {
+        "QwenVL_Unified": {
+            "input": {
+                "required": {
+                    "prompt": ["STRING", {"default": ""}],
+                    "style_tag": [["None", "[ANIME]"], {"default": "None"}],
+                    "camera_tag": [["None", "closeup"]],
+                    "image": ["IMAGE", {}],
+                }
+            }
+        }
+    }
+    worker._fill_missing_required_defaults(prompt, object_info)
+    assert prompt["1"]["inputs"]["prompt"] == "hello"
+    assert prompt["1"]["inputs"]["style_tag"] == "None"
+    assert prompt["1"]["inputs"]["camera_tag"] == "None"
+    assert prompt["1"]["inputs"]["image"] == ["2", 0]
+
+
+def test_queue_and_wait_raises_on_http_200_node_errors():
+    import asyncio
+    from unittest.mock import patch
+
+    fake_resp = json.dumps({
+        "prompt_id": "p-123",
+        "node_errors": {
+            "515:547": {
+                "class_type": "QwenVL_Unified",
+                "errors": [{"message": "Required input is missing", "details": "style_tag"}],
+            }
+        },
+    }).encode()
+
+    with patch.object(worker, "_http", return_value=fake_resp):
+        try:
+            asyncio.run(worker._queue_and_wait({"515:547": {"class_type": "QwenVL_Unified", "inputs": {}}}))
+            assert False, "Expected RuntimeError on node_errors"
+        except RuntimeError as exc:
+            assert "style_tag" in str(exc)

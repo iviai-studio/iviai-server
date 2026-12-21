@@ -980,6 +980,10 @@ async def _queue_and_wait(
             raise
 
         prompt_id = resp["prompt_id"]
+        node_errors = resp.get("node_errors")
+        if isinstance(node_errors, dict) and node_errors:
+            formatted = _format_prompt_error(json.dumps(resp)) or json.dumps(node_errors)[:800]
+            raise RuntimeError(f"ComfyUI rejected prompt: {formatted}")
         deadline = time.time() + JOB_TIMEOUT_S
         nodes_total = len(prompt)
         done_nodes: set[str] = set()
@@ -1580,6 +1584,45 @@ def _preflight_validate(
         raise ValueError(msg)
 
 
+def _fill_missing_required_defaults(
+    prompt: dict[str, Any],
+    object_info: dict[str, Any],
+) -> dict[str, Any]:
+    """Fill missing scalar required widget inputs using ComfyUI object_info defaults."""
+    if not isinstance(object_info, dict) or not object_info:
+        return prompt
+    for nid, node in prompt.items():
+        if not isinstance(node, dict):
+            continue
+        ct = str(node.get("class_type") or "")
+        inputs = node.get("inputs")
+        if not isinstance(inputs, dict):
+            continue
+        req = ((object_info.get(ct) or {}).get("input") or {}).get("required")
+        if not isinstance(req, dict):
+            continue
+        for widget, spec in req.items():
+            if widget in inputs:
+                continue
+            has_default = False
+            default_val: Any = None
+            if isinstance(spec, list) and len(spec) >= 2 and isinstance(spec[1], dict) and "default" in spec[1]:
+                default_val = spec[1]["default"]
+                has_default = True
+            else:
+                choices = _extract_combo_choices(spec)
+                if choices:
+                    default_val = "None" if "None" in choices else choices[0]
+                    has_default = True
+            if has_default:
+                inputs[widget] = default_val
+                print(
+                    f"[handler] filled missing required input {ct} (#{nid}).{widget}={default_val!r}",
+                    flush=True,
+                )
+    return prompt
+
+
 def _clamp_seed_inputs(prompt: dict[str, Any], object_info: dict[str, Any]) -> dict[str, Any]:
     """Clamp/fold integer seed inputs to each node's ComfyUI object_info [min, max] bounds."""
     if not isinstance(object_info, dict) or not object_info:
@@ -1686,6 +1729,7 @@ async def handler(job: dict[str, Any]) -> dict[str, Any]:
         # Refresh /object_info once in case models finished landing on disk after boot.
         object_info = await _get_cached_object_info(force_refresh=True)
         _preflight_validate(prompt, object_info, prep_status=_read_prep_status(), check_models=True)
+    prompt = _fill_missing_required_defaults(prompt, object_info)
     prompt = _clamp_seed_inputs(prompt, object_info)
     prompt = _sync_pixaroma_seed_state(prompt)
 

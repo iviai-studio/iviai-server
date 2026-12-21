@@ -141,3 +141,13 @@
      - `cu132-pt215` (`torch==2.15.0+cu132`): **Medium risk** — drops RunPod `13.0`/`13.1` hosts and `torchaudio` wheels, but keeps `torch.jit` (`FutureWarning`) and improves Blackwell NVFP4 decode.
      - `cu132-pt216` (`torch==2.16.0+cu132`): **High risk** — removes `torch.jit` (`script`, `trace`, `load`, `save`, `freeze`) and TorchScript `torch.load`, risking runtime breaks in legacy custom nodes (`Impact-Pack`/SAM/Ultralytics, `Easy-Use`, `kornia`, `spandrel`).
 - **Consequences:** Full ownership of the base runtime lifecycle, fewer dependency conflicts and CVEs without JupyterLab/FileBrowser, protection against silent PyTorch overwrites, and a parameterized `workflow_dispatch` path in `runpod-forgehub-base` for future parallel testing (`cu130-pt214`).
+
+
+## ADR-017: Dual-Storage Serverless S3 Offload & Required-Input Auto-Fill
+- **Date:** 2026-12-21
+- **Status:** Accepted
+- **Context:** RunPod Serverless Queue-based endpoints enforce a 10 MB `/run` payload limit, and Global Volumes (which provide region-independent GPU availability and read-only safety) do not expose a native RunPod S3 API. Holding Serverless GPU workers alive to serve direct downloads + `ACK` is blocked by NAT (no public worker port) and wastes GPU credits during client network I/O; streaming large binary/base64 chunks via `/stream/{job_id}` is unpaginated, drains destructively on poll (no safe retry), and lacks documented size SLAs. Meanwhile, upstream custom node updates (e.g., `ComfyUI-QwenVL-Mod` adding required `style_tag`) caused ComfyUI `/prompt` to return HTTP `200` with `node_errors` and `0` outputs.
+- **Decision:**
+  1. Pair a read-only Global/Network Volume (models) with an unmounted, small (10 GB) S3-capable RunPod Network Volume (or optional Cloudflare R2) as a temporary output buffer, and add `_prune_s3_outputs()` in `handler.py` to garbage-collect expired (`>24h`) objects on `*.runpod.io` S3 volumes even when `VOLUME_READ_ONLY=true`.
+  2. Auto-fill missing scalar `required` widget inputs from `/object_info` defaults via `_fill_missing_required_defaults()` before queueing, and raise `RuntimeError` in `_queue_and_wait()` whenever `/prompt` returns non-empty `node_errors`.
+- **Consequences:** Serverless deployments can stay 100% within RunPod using Global Volumes without second-provider lock-in, and upstream node schema additions no longer fail silently with 0 outputs.
