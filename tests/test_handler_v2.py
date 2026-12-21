@@ -560,3 +560,72 @@ def test_pod_server_files_dir_defaults_to_tmp(monkeypatch):
     monkeypatch.delenv("POD_FILES_DIR", raising=False)
     reloaded = importlib.reload(pod_server)
     assert str(reloaded.POD_FILES_DIR).replace("\\", "/") == "/tmp/pod_outputs"
+
+
+def test_prune_s3_outputs_deletes_only_expired_runpod_objects():
+    import datetime as dt
+    from unittest.mock import MagicMock
+
+    now = dt.datetime.now(dt.timezone.utc)
+    old_dt = now - dt.timedelta(hours=25)
+    fresh_dt = now - dt.timedelta(hours=1)
+
+    fake_client = MagicMock()
+    fake_client.list_objects_v2.return_value = {
+        "IsTruncated": False,
+        "Contents": [
+            {"Key": "outputs/job1/old.mp4", "LastModified": old_dt},
+            {"Key": "outputs/job2/fresh.mp4", "LastModified": fresh_dt},
+        ],
+    }
+
+    s3_cfg = {
+        "endpointUrl": "https://s3api-eu-ro-1.runpod.io/",
+        "bucketName": "vol123",
+        "accessId": "user_1",
+        "accessSecret": "rps_1",
+    }
+
+    with patch.object(worker, "_s3_client", return_value=fake_client):
+        with patch.object(worker, "VOLUME_READ_ONLY", True):
+            worker._prune_volume_outputs(max_age_s=86400, s3_cfg=s3_cfg)
+
+    fake_client.delete_objects.assert_called_once_with(
+        Bucket="vol123",
+        Delete={"Objects": [{"Key": "outputs/job1/old.mp4"}]},
+    )
+
+
+def test_prune_volume_outputs_skips_s3_gc_for_r2():
+    r2_cfg = {
+        "endpointUrl": "https://acc123.r2.cloudflarestorage.com",
+        "bucketName": "my-r2-bucket",
+        "accessId": "key",
+        "accessSecret": "secret",
+    }
+    with patch.object(worker, "_s3_client") as mock_client:
+        worker._prune_volume_outputs(max_age_s=86400, s3_cfg=r2_cfg)
+    mock_client.assert_not_called()
+
+
+def test_emit_file_uploads_to_external_runpod_s3_and_r2():
+    from unittest.mock import MagicMock
+
+    fake_client = MagicMock()
+    fake_client.generate_presigned_url.return_value = "https://s3api-eu-ro-1.runpod.io/vol123/outputs/j1/video.mp4"
+
+    job_runpod = {
+        "id": "j1",
+        "s3Config": {
+            "endpointUrl": "https://s3api-eu-ro-1.runpod.io/",
+            "bucketName": "vol123",
+            "accessId": "user_1",
+            "accessSecret": "rps_1",
+        },
+    }
+    big_data = b"x" * (worker.INLINE_MAX + 1024)
+    with patch.object(worker, "_s3_client", return_value=fake_client):
+        res = worker._emit_file("video.mp4", big_data, job_runpod, [0])
+    assert res["filename"] == "video.mp4"
+    assert res["url"].startswith("https://s3api-eu-ro-1.runpod.io/")
+    fake_client.put_object.assert_called_once()

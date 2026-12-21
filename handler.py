@@ -1322,13 +1322,66 @@ def _emit_file(filename: str, data: bytes, job: dict[str, Any], inline_used: lis
     return {"filename": filename, "b64": base64.b64encode(data).decode()}
 
 
+def _prune_s3_outputs(s3_cfg: dict[str, str], max_age_s: int = 86400) -> int:
+    """Best-effort S3 API garbage collection for RunPod S3 volumes (including unmounted ones)."""
+    endpoint = (s3_cfg.get("endpointUrl") or "").strip()
+    bucket = (s3_cfg.get("bucketName") or "").strip()
+    access_id = (s3_cfg.get("accessId") or "").strip()
+    secret = (s3_cfg.get("accessSecret") or "").strip()
+    if not (endpoint and bucket and access_id and secret):
+        return 0
+    host = urllib.parse.urlparse(endpoint).netloc.lower()
+    if not host.endswith(".runpod.io"):
+        return 0
+
+    cutoff = time.time() - max_age_s
+    deleted = 0
+    try:
+        client = _s3_client(s3_cfg)
+        prefix = f"{S3_PREFIX.strip('/')}/" if S3_PREFIX.strip("/") else ""
+        token: str | None = None
+        to_delete: list[dict[str, str]] = []
+        while True:
+            kwargs: dict[str, Any] = {"Bucket": bucket, "Prefix": prefix}
+            if token:
+                kwargs["ContinuationToken"] = token
+            resp = client.list_objects_v2(**kwargs)
+            for obj in resp.get("Contents") or []:
+                key = obj.get("Key")
+                lm = obj.get("LastModified")
+                if not key or lm is None:
+                    continue
+                ts = lm.timestamp() if hasattr(lm, "timestamp") else float(lm)
+                if ts < cutoff:
+                    to_delete.append({"Key": key})
+                    if len(to_delete) >= 1000:
+                        client.delete_objects(Bucket=bucket, Delete={"Objects": to_delete})
+                        deleted += len(to_delete)
+                        to_delete = []
+            if not resp.get("IsTruncated"):
+                break
+            token = resp.get("NextContinuationToken")
+            if not token:
+                break
+        if to_delete:
+            client.delete_objects(Bucket=bucket, Delete={"Objects": to_delete})
+            deleted += len(to_delete)
+        if deleted:
+            print(f"[handler] pruned {deleted} expired S3 object(s) from {bucket}", flush=True)
+    except Exception as exc:
+        print(f"[handler] S3 prune skipped/failed: {exc}", flush=True)
+    return deleted
+
+
 def _prune_volume_outputs(max_age_s: int = 86400, s3_cfg: dict[str, str] | None = None) -> None:
-    if VOLUME_READ_ONLY:
-        return
     if s3_cfg and s3_cfg.get("endpointUrl"):
         host = urllib.parse.urlparse(s3_cfg["endpointUrl"]).netloc.lower()
-        if host and not host.endswith(".runpod.io"):
+        if host.endswith(".runpod.io"):
+            _prune_s3_outputs(s3_cfg, max_age_s=max_age_s)
+        elif host:
             return
+    if VOLUME_READ_ONLY:
+        return
     root = Path(VOL_ROOT) / S3_PREFIX
     cutoff = time.time() - max_age_s
     try:
@@ -1615,7 +1668,7 @@ async def handler(job: dict[str, Any]) -> dict[str, Any]:
     await _ensure_comfy()
     object_info = await _get_cached_object_info()
     _preflight_validate(raw_graph, object_info, check_models=False)
-    _prune_volume_outputs(s3_cfg=_s3_cfg(job))
+    await asyncio.to_thread(_prune_volume_outputs, s3_cfg=_s3_cfg(job))
     emit_progress({"stage": "uploading_media", "message": "Preparing inputs"}, force=True)
     prompt = await asyncio.to_thread(_patch_v2, raw_graph, inputs)
     prompt = _apply_node_params(prompt, inputs.get("params"))
