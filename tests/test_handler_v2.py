@@ -629,3 +629,20 @@ def test_emit_file_uploads_to_external_runpod_s3_and_r2():
     assert res["filename"] == "video.mp4"
     assert res["url"].startswith("https://s3api-eu-ro-1.runpod.io/")
     fake_client.put_object.assert_called_once()
+
+
+def test_set_loader_image_preserves_load_image_mini_state_json():
+    inp = {
+        "image": "old.jpg",
+        "LoadImageMiniState": json.dumps({"version": 1, "mode": "off", "orig_name": "old.jpg"}),
+    }
+    worker._set_loader_image(inp, "new_0.png")
+    assert inp["image"] == "new_0.png"
+    parsed = json.loads(inp["LoadImageMiniState"])
+    assert parsed["version"] == 1
+    assert parsed["mode"] == "off"
+    assert parsed["orig_name"] == "new_0.png"
+
+    plain_inp = {"image": "old.jpg", "LoadImageMiniState": "old.jpg"}
+    worker._set_loader_image(plain_inp, "new_1.png")
+    assert plain_inp["LoadImageMiniState"] == "new_1.png"

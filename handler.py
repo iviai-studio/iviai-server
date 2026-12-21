@@ -237,7 +237,15 @@ def _set_loader_image(inp: dict[str, Any], name: str) -> None:
     """Point a LoadImage-family node (incl. Pixaroma/Mini state widgets) at an upload."""
     inp["image"] = name
     if "LoadImageMiniState" in inp:
-        inp["LoadImageMiniState"] = name
+        try:
+            state = json.loads(inp["LoadImageMiniState"])
+            if isinstance(state, dict):
+                state["orig_name"] = name
+                inp["LoadImageMiniState"] = json.dumps(state)
+            else:
+                inp["LoadImageMiniState"] = name
+        except Exception:
+            inp["LoadImageMiniState"] = name
     if "LoadImagePixState" in inp:
         try:
             state = json.loads(inp["LoadImagePixState"])
