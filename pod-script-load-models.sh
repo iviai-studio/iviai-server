@@ -31,6 +31,7 @@ MODEL_PROFILES="${MODEL_PROFILES:-core,mmh3}"
 VOL_ROOT="${VOL_ROOT:-}"
 LOG_FILE="${LOG_FILE:-/tmp/update-models.log}"
 POD_ACTION="${POD_ACTION:-}"
+ALWAYS_SHUTDOWN=0
 BACKGROUND=0
 DETACH=0
 EXTRA_ARGS=()
@@ -49,6 +50,7 @@ Options:
   --background             Run sync in background and exec /start.sh (or sleep infinity)
   --stop-pod               Stop the current RunPod Pod (RUNPOD_POD_ID) after sync succeeds
   --terminate-pod          Terminate the current RunPod Pod (RUNPOD_POD_ID) after sync succeeds
+  --always-shutdown        Also run --stop-pod/--terminate-pod if update-models.sh fails
 
 Pass-through options for update-models.sh:
   --dry-run                Show what would be downloaded, updated, or removed
@@ -97,6 +99,9 @@ while [ $# -gt 0 ]; do
         --terminate-pod)
             POD_ACTION="terminate"
             ;;
+        --always-shutdown)
+            ALWAYS_SHUTDOWN=1
+            ;;
         --dry-run|--missing-only|--prune-models|--clean-cache|--clean-outputs|--no-gc|--no-install)
             EXTRA_ARGS+=("$1")
             ;;
@@ -142,38 +147,93 @@ ensure_curl() {
     "${sudo_cmd[@]}" env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends curl ca-certificates
 }
 
+load_pid1_env() {
+    local var="$1"
+    [ -n "${!var:-}" ] && return 0
+    [ -r /proc/1/environ ] || return 0
+    local val
+    val=$(tr '\0' '\n' < /proc/1/environ 2>/dev/null | awk -F= -v k="$var" '$1 == k { sub(/^[^=]*=/, ""); print; exit }')
+    if [ -n "$val" ]; then
+        printf -v "$var" '%s' "$val"
+        export "${var?}"
+    fi
+}
+
+for _v in RUNPOD_POD_ID RUNPOD_API_KEY HF_TOKEN GITHUB_TOKEN GH_TOKEN; do
+    load_pid1_env "$_v"
+done
+
 shutdown_pod() {
     local action="$1"
+    load_pid1_env RUNPOD_POD_ID
+    load_pid1_env RUNPOD_API_KEY
     local pod_id="${RUNPOD_POD_ID:-}"
     if [ -z "$pod_id" ]; then
         echo "warning: RUNPOD_POD_ID is not set; skipping Pod ${action}." >&2
         return 0
     fi
     echo "=== pod-script-load-models: ${action} pod ${pod_id} ==="
-    if command -v runpodctl >/dev/null 2>&1; then
-        if [ "$action" = "terminate" ]; then
-            runpodctl remove pod "$pod_id"
-        else
-            runpodctl stop pod "$pod_id"
-        fi
-        return 0
-    fi
     local api_key="${RUNPOD_API_KEY:-}"
-    if [ -z "$api_key" ]; then
-        echo "warning: neither runpodctl nor RUNPOD_API_KEY is available; cannot ${action} Pod ${pod_id}." >&2
-        return 1
-    fi
-    local query=""
-    if [ "$action" = "terminate" ]; then
-        query="mutation { podTerminate(input: { podId: \\\"${pod_id}\\\" }) }"
-    else
-        query="mutation { podStop(input: { podId: \\\"${pod_id}\\\" }) { id desiredStatus } }"
-    fi
-    curl -fsSL -X POST "https://api.runpod.io/graphql" \
-        -H "Authorization: Bearer ${api_key}" \
-        -H "Content-Type: application/json" \
-        -d "{\"query\":\"${query}\"}" >/dev/null
-    echo "Pod ${pod_id} ${action} request sent."
+    local attempt
+
+    for attempt in 1 2 3; do
+        if [ -n "$api_key" ]; then
+            # 1) Prefer RunPod REST API v2 (returns real HTTP status codes)
+            local rest_resp="" rest_code=""
+            rest_resp=$(curl -sS -w '\n%{http_code}' -X POST "https://api.runpod.io/v2/pods/${pod_id}/action" \
+                -H "Authorization: Bearer ${api_key}" \
+                -H "Content-Type: application/json" \
+                -d "{\"action\":\"${action}\"}" 2>&1) || true
+            rest_code="${rest_resp##*$'\n'}"
+            rest_resp="${rest_resp%$'\n'*}"
+            if [[ "$rest_code" =~ ^2[0-9][0-9]$ ]]; then
+                echo "Pod ${pod_id} ${action} succeeded via REST v2 (HTTP ${rest_code})."
+                return 0
+            fi
+            echo "warning: REST v2 ${action} attempt ${attempt} failed (HTTP ${rest_code:-err}): ${rest_resp}" >&2
+
+            # 2) Fallback: GraphQL (check both HTTP status and JSON errors)
+            local query="" gql_resp="" gql_code=""
+            if [ "$action" = "terminate" ]; then
+                query="mutation { podTerminate(input: { podId: \\\"${pod_id}\\\" }) }"
+            else
+                query="mutation { podStop(input: { podId: \\\"${pod_id}\\\" }) { id desiredStatus } }"
+            fi
+            gql_resp=$(curl -sS -w '\n%{http_code}' -X POST "https://api.runpod.io/graphql" \
+                -H "Authorization: Bearer ${api_key}" \
+                -H "Content-Type: application/json" \
+                -d "{\"query\":\"${query}\"}" 2>&1) || true
+            gql_code="${gql_resp##*$'\n'}"
+            gql_resp="${gql_resp%$'\n'*}"
+            if [[ "$gql_code" =~ ^2[0-9][0-9]$ ]] && ! printf '%s' "$gql_resp" | grep -q '"errors"'; then
+                echo "Pod ${pod_id} ${action} succeeded via GraphQL (HTTP ${gql_code})."
+                return 0
+            fi
+            echo "warning: GraphQL ${action} attempt ${attempt} failed (HTTP ${gql_code:-err}): ${gql_resp}" >&2
+        fi
+
+        # 3) Fallback: runpodctl
+        if command -v runpodctl >/dev/null 2>&1; then
+            local ctl_out="" ctl_rc=0
+            if [ "$action" = "terminate" ]; then
+                ctl_out=$(runpodctl remove pod "$pod_id" 2>&1) || ctl_rc=$?
+            else
+                ctl_out=$(runpodctl stop pod "$pod_id" 2>&1) || ctl_rc=$?
+            fi
+            if [ "$ctl_rc" -eq 0 ]; then
+                echo "Pod ${pod_id} ${action} succeeded via runpodctl."
+                return 0
+            fi
+            echo "warning: runpodctl ${action} attempt ${attempt} failed (rc=${ctl_rc}): ${ctl_out}" >&2
+        fi
+
+        if [ "$attempt" -lt 3 ]; then
+            sleep 5
+        fi
+    done
+
+    echo "error: all attempts to ${action} Pod ${pod_id} failed." >&2
+    return 1
 }
 
 format_duration() {
@@ -243,6 +303,9 @@ repo=${MANIFEST_REPO} branch=${MANIFEST_BRANCH} profiles=${MODEL_PROFILES} vol_r
     fi
 
     if [ "$rc" -ne 0 ]; then
+        if [ -n "$POD_ACTION" ] && [ "$ALWAYS_SHUTDOWN" -eq 1 ]; then
+            shutdown_pod "$POD_ACTION" || true
+        fi
         return "$rc"
     fi
 
@@ -255,19 +318,20 @@ if [ "$DETACH" -eq 1 ]; then
     ensure_curl
     nohup bash -c '
         set -euo pipefail
-        '"$(declare -f format_duration ensure_curl shutdown_pod run_sync)"'
+        '"$(declare -f load_pid1_env format_duration ensure_curl shutdown_pod run_sync)"'
         MANIFEST_REPO="$1"
         MANIFEST_BRANCH="$2"
         MODEL_PROFILES="$3"
         VOL_ROOT="$4"
         LOG_FILE="$5"
         POD_ACTION="$6"
+        ALWAYS_SHUTDOWN="$7"
         DETACH=1
         BACKGROUND=0
-        shift 6
+        shift 7
         EXTRA_ARGS=("$@")
         run_sync
-    ' _ "$MANIFEST_REPO" "$MANIFEST_BRANCH" "$MODEL_PROFILES" "$VOL_ROOT" "$LOG_FILE" "$POD_ACTION" "${EXTRA_ARGS[@]}" </dev/null >>"$LOG_FILE" 2>&1 &
+    ' _ "$MANIFEST_REPO" "$MANIFEST_BRANCH" "$MODEL_PROFILES" "$VOL_ROOT" "$LOG_FILE" "$POD_ACTION" "$ALWAYS_SHUTDOWN" "${EXTRA_ARGS[@]}" </dev/null >>"$LOG_FILE" 2>&1 &
     PID=$!
     disown "$PID" 2>/dev/null || true
     echo "Detached model sync started (PID=${PID})."
