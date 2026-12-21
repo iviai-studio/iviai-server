@@ -14,5 +14,5 @@ LLM/GGUF	mmproj-Qwen3.8-27B-BF16.gguf	https://huggingface.co/unsloth/Qwen3.8-27B
 tensorrt/rife	rife425_ensemble_False_scale_1_sim_fp16_large_1x3x720x720_1x3x1440x1440_1x3x1920x1920_10.15.1.29.trt	https://huggingface.co/huchukato/garage/resolve/main/tensorrt/rife/rife425_ensemble_False_scale_1_sim_fp16_large_1x3x720x720_1x3x1440x1440_1x3x1920x1920_10.15.1.29.trt
 tensorrt/upscaler	2xLexicaRRDBNet_fp16_1x3x256x256_2x3x512x512_2x3x2048x2048_10.15.1.29.trt	https://huggingface.co/huchukato/garage/resolve/main/tensorrt/upscaler/2xLexicaRRDBNet_fp16_1x3x256x256_2x3x512x512_2x3x2048x2048_10.15.1.29.trt
 # ── TAESD live preview decoders ──
-vae_approx	taesd_decoder.pth	https://github.com/madebyollin/taesd/raw/main/taesd_decoder.pth
-vae_approx	taesdxl_decoder.pth	https://github.com/madebyollin/taesd/raw/main/taesdxl_decoder.pth
+vae_approx	taesd_decoder.pth	https://raw.githubusercontent.com/madebyollin/taesd/main/taesd_decoder.pth
+vae_approx	taesdxl_decoder.pth	https://raw.githubusercontent.com/madebyollin/taesd/main/taesdxl_decoder.pth

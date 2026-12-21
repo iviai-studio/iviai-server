@@ -231,12 +231,12 @@ probe_remote() {
         hdr=(-H "Authorization: Bearer $HF_TOKEN")
     fi
     local raw
-    raw=$(curl -sS -I --max-time 30 "${hdr[@]}" "$url" 2>/dev/null | tr -d '\r') || return 1
-    REMOTE_SIZE=$(printf '%s\n' "$raw" | awk -F': *' 'tolower($1)=="x-linked-size" {print $2; exit}')
-    REMOTE_ETAG=$(printf '%s\n' "$raw" | awk -F': *' 'tolower($1)=="x-linked-etag" {gsub(/"/, "", $2); print $2; exit}')
-    [ -z "$REMOTE_SIZE" ] && REMOTE_SIZE=$(printf '%s\n' "$raw" | awk -F': *' 'tolower($1)=="content-length" {print $2; exit}')
-    [ -z "$REMOTE_ETAG" ] && REMOTE_ETAG=$(printf '%s\n' "$raw" | awk -F': *' 'tolower($1)=="etag" {gsub(/"/, "", $2); print $2; exit}')
-    [[ "$REMOTE_SIZE" =~ ^[0-9]+$ ]] || REMOTE_SIZE=""
+    raw=$(curl -sS -IL --max-time 30 "${hdr[@]}" "$url" 2>/dev/null | tr -d '\r') || return 1
+    REMOTE_SIZE=$(printf '%s\n' "$raw" | awk -F': *' 'tolower($1)=="x-linked-size" {val=$2} END{print val}')
+    REMOTE_ETAG=$(printf '%s\n' "$raw" | awk -F': *' 'tolower($1)=="x-linked-etag" {gsub(/"/, "", $2); val=$2} END{print val}')
+    [ -z "$REMOTE_SIZE" ] && REMOTE_SIZE=$(printf '%s\n' "$raw" | awk -F': *' 'tolower($1)=="content-length" {val=$2} END{print val}')
+    [ -z "$REMOTE_ETAG" ] && REMOTE_ETAG=$(printf '%s\n' "$raw" | awk -F': *' 'tolower($1)=="etag" {gsub(/"/, "", $2); val=$2} END{print val}')
+    [[ "$REMOTE_SIZE" =~ ^[0-9]+$ ]] && [ "$REMOTE_SIZE" -gt 0 ] || REMOTE_SIZE=""
     return 0
 }
 
