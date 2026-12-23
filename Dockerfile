@@ -1,42 +1,52 @@
-# runpod-forgehub — V2-only multi-model ComfyUI dual-mode worker (Serverless + Pod, CUDA 13.0)
-FROM marcoscmonteiro/runpod-forgehub-base:cu130-pt210
+# iviau-server — V2-only multi-model ComfyUI server (Serverless + Pod + self-hosted, CUDA 13.0)
+ARG BASE_IMAGE=marcoscmonteiro/iviau-server-base:cu130-pt210
+FROM ${BASE_IMAGE}
 
 ENV GIT_TERMINAL_PROMPT=0
 
 # ──────────────────────────────────────────────────────────────────────────────
-# Custom nodes — Core / Universal layer
+# Custom nodes — Core / Universal layer (pinned by commit SHA / release tag)
 # ──────────────────────────────────────────────────────────────────────────────
 ARG NODES_BUST=0
 RUN echo "nodes bust: ${NODES_BUST}" && dl() { \
-    local user="$1" repo="$2" branch="${3:-main}" dir="$4"; \
-    echo "Cloning $user/$repo ($branch) -> $dir"; \
-    git clone --depth 1 --branch "$branch" "https://github.com/$user/$repo.git" "/opt/comfyui-baked/custom_nodes/$dir"; \
+    local user="$1" repo="$2" ref="$3" dir="$4"; \
+    local dest="/opt/comfyui-baked/custom_nodes/$dir"; \
+    echo "Fetching $user/$repo ($ref) -> $dir"; \
+    rm -rf "$dest" && mkdir -p "$dest" && \
+    git -C "$dest" init -q && \
+    git -C "$dest" fetch --depth 1 "https://github.com/$user/$repo.git" "$ref" && \
+    git -C "$dest" checkout -q FETCH_HEAD; \
   } && \
     cd /opt/comfyui-baked/custom_nodes && \
-    dl Kosinkadink ComfyUI-VideoHelperSuite main ComfyUI-VideoHelperSuite && \
-    dl yolain ComfyUI-Easy-Use main ComfyUI-Easy-Use && \
-    dl huchukato ComfyUI-QwenVL-Mod main ComfyUI-QwenVL-Mod && \
-    dl huchukato ComfyUI-RIFE-TensorRT-Auto master ComfyUI-RIFE-TensorRT-Auto && \
-    dl huchukato ComfyUI-Upscaler-TensorRT-Auto master ComfyUI-Upscaler-TensorRT-Auto && \
+    dl Kosinkadink ComfyUI-VideoHelperSuite 079c7abc852394afeec2f516696b13372e23fb35 ComfyUI-VideoHelperSuite && \
+    dl yolain ComfyUI-Easy-Use f552f400d00bd4d5f9b87fde72ec5759a7626a10 ComfyUI-Easy-Use && \
+    dl huchukato ComfyUI-QwenVL-Mod 1062274f3278b093c8916b76b53331931ee92966 ComfyUI-QwenVL-Mod && \
+    dl huchukato ComfyUI-RIFE-TensorRT-Auto 613508ec49689b7075bccbeb39dbb816478cefd6 ComfyUI-RIFE-TensorRT-Auto && \
+    dl huchukato ComfyUI-Upscaler-TensorRT-Auto 7cb04186a7e06333f49e6227f4af584a386ac9fd ComfyUI-Upscaler-TensorRT-Auto && \
     dl huchukato ComfyUI-TagForge v2.3.0 ComfyUI-TagForge && \
-    dl huchukato ComfyUI-PerfectVideoResolution master ComfyUI-PerfectVideoResolution && \
-    dl huchukato ComfyUI-MiniMaxH3-Director-Enhanced main ComfyUI-MiniMaxH3-Director-Enhanced && \
-    rm -rf /opt/comfyui-baked/custom_nodes/ComfyUI-LTX-Director-Enhanced && \
-    dl huchukato ComfyUI-LTX-Director-Enhanced main ComfyUI-LTX-Director-Enhanced && \
-    dl pixaroma ComfyUI-Pixaroma main ComfyUI-Pixaroma && \
-    rm -rf /opt/comfyui-baked/custom_nodes/ComfyUI-KJNodes && \
-    dl kijai ComfyUI-KJNodes main ComfyUI-KJNodes && \
-    dl ltdrdata ComfyUI-Impact-Pack Main ComfyUI-Impact-Pack && \
-    dl ltdrdata ComfyUI-Impact-Subpack main ComfyUI-Impact-Subpack && \
-    dl rgthree rgthree-comfy main rgthree-comfy && \
-    dl huchukato ComfyUI-HuggingFace main ComfyUI-HuggingFace && \
-    dl lbouaraba comfyui-krea2edit main comfyui-krea2edit && \
+    dl huchukato ComfyUI-PerfectVideoResolution f687a3bda12a905fab313e08152d57e04f60c8c6 ComfyUI-PerfectVideoResolution && \
+    dl huchukato ComfyUI-MiniMaxH3-Director-Enhanced cb9ecf29698b86ff5515d0dcf39878941c42c2b5 ComfyUI-MiniMaxH3-Director-Enhanced && \
+    dl huchukato ComfyUI-LTX-Director-Enhanced 054dfbf74f33b6d89e8a391009eb8489fdb3848d ComfyUI-LTX-Director-Enhanced && \
+    dl pixaroma ComfyUI-Pixaroma 9f1c6f0eae109f89b7c2f751fe25e81d5a0ad1db ComfyUI-Pixaroma && \
+    dl kijai ComfyUI-KJNodes 01cec8f4519e35fdbd4f3e40c8e72bcf3fe692db ComfyUI-KJNodes && \
+    dl ltdrdata ComfyUI-Impact-Pack 662a650a1242881b6f364bb8c23a34e7fe5686a8 ComfyUI-Impact-Pack && \
+    dl ltdrdata ComfyUI-Impact-Subpack b4bf952cde06df01eb3deff27d6dc6a9fc9d464a ComfyUI-Impact-Subpack && \
+    dl rgthree rgthree-comfy 274be266c91a00b99123230ba6b7cba210e48fd5 rgthree-comfy && \
+    dl huchukato ComfyUI-HuggingFace 406c2bb4312e6b03901c1634b4312eccbf3b5432 ComfyUI-HuggingFace && \
+    dl lbouaraba comfyui-krea2edit 13ef60f20828949becada815d3cbc371eb5ccaab comfyui-krea2edit && \
     rm -rf /opt/comfyui-baked/custom_nodes/*/.git
 
 # Custom nodes — MiniMax H3 Two-Pass (2D Latent Upscaler + FilmGrainLTXV; no extra pip requirements)
-RUN cd /opt/comfyui-baked/custom_nodes && \
-    git clone --depth 1 --branch main "https://github.com/LBH-123-AI/Comfyui_Minimax_h3_latent_Upscaler.git" "/opt/comfyui-baked/custom_nodes/Comfyui_Minimax_h3_latent_Upscaler" && \
-    git clone --depth 1 --branch main "https://github.com/boobkake22/ComfyUI-FilmGrainLTXV.git" "/opt/comfyui-baked/custom_nodes/ComfyUI-FilmGrainLTXV" && \
+RUN dl() { \
+    local user="$1" repo="$2" ref="$3" dir="$4"; \
+    local dest="/opt/comfyui-baked/custom_nodes/$dir"; \
+    rm -rf "$dest" && mkdir -p "$dest" && \
+    git -C "$dest" init -q && \
+    git -C "$dest" fetch --depth 1 "https://github.com/$user/$repo.git" "$ref" && \
+    git -C "$dest" checkout -q FETCH_HEAD; \
+  } && \
+    dl LBH-123-AI Comfyui_Minimax_h3_latent_Upscaler f34cadb19f10fee7e36091b690cac39b4eb40573 Comfyui_Minimax_h3_latent_Upscaler && \
+    dl boobkake22 ComfyUI-FilmGrainLTXV 93266a0efcf093cbf197f89ff51a2892a0f4cc1b ComfyUI-FilmGrainLTXV && \
     rm -rf /opt/comfyui-baked/custom_nodes/Comfyui_Minimax_h3_latent_Upscaler/.git /opt/comfyui-baked/custom_nodes/ComfyUI-FilmGrainLTXV/.git
 
 # ──────────────────────────────────────────────────────────────────────────────

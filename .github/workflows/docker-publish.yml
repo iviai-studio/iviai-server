@@ -23,7 +23,7 @@ concurrency:
 
 env:
   REGISTRY: ghcr.io
-  IMAGE_NAME: marcoscmonteiro/runpod-forgehub
+  IMAGE_NAME: iviau-ai-studio/iviau-server
 
 jobs:
   test:
@@ -95,7 +95,7 @@ jobs:
         with:
           images: |
             ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
-            ${{ vars.DOCKERHUB_USERNAME || 'marcoscmonteiro' }}/runpod-forgehub
+            ${{ vars.DOCKERHUB_USERNAME || 'marcoscmonteiro' }}/iviau-server
           tags: |
             type=raw,value=latest,enable={{is_default_branch}}
             type=raw,value=pod,enable={{is_default_branch}}
@@ -103,9 +103,11 @@ jobs:
             type=ref,event=tag
             type=raw,value=${{ github.event.inputs.extra_tag }},enable=${{ github.event.inputs.extra_tag != '' }}
           labels: |
-            org.opencontainers.image.title=runpod-forgehub
+            org.opencontainers.image.title=iviau-server
             org.opencontainers.image.version=${{ steps.ver.outputs.full }}
-            org.opencontainers.image.description=runpod-forgehub (${{ steps.ver.outputs.full }}) — V2-only multi-model ComfyUI dual-mode worker (Serverless + Pod)
+            org.opencontainers.image.description=iviau-server (${{ steps.ver.outputs.full }}) — V2-only multi-model ComfyUI server for IVIAU AI Studio (Serverless + Pod)
+            org.opencontainers.image.source=https://github.com/iviau-ai-studio/iviau-server
+            org.opencontainers.image.licenses=Apache-2.0
 
       - name: Build and push Docker image
         uses: docker/build-push-action@v6

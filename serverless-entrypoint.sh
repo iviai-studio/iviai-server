@@ -1,5 +1,5 @@
 #!/bin/bash
-# Dual-mode entrypoint (RunPod Serverless + RunPod Pod) for runpod-forgehub (V2-only).
+# Dual-mode entrypoint (Serverless + Pod) for iviau-server (IVIAU AI Studio, V2-only).
 set -e
 
 MODE="${RUN_MODE:-auto}"

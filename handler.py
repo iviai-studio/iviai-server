@@ -1,4 +1,4 @@
-"""RunPod dual-mode (Serverless + Pod) V2-only ComfyUI worker for ForgeHub.
+"""Dual-mode (Serverless + Pod) V2-only ComfyUI server for IVIAU AI Studio.
 
 Accepts strictly V2 jobs carrying a pre-resolved ComfyUI API-format
 ``prompt_graph`` plus optional input media (``images``, ``video``, ``audio``)
@@ -1695,7 +1695,7 @@ def _validate_v2_prompt_graph(inputs: dict[str, Any]) -> dict[str, Any]:
     pg = inputs.get("prompt_graph")
     if not isinstance(pg, dict) or not pg:
         raise ValueError(
-            "runpod-forgehub only accepts V2 jobs with a non-empty 'prompt_graph' object "
+            "iviau-server only accepts V2 jobs with a non-empty 'prompt_graph' object "
             "(legacy V1 'workflow' templates are not supported)."
         )
     if "nodes" in pg and not any(isinstance(v, dict) and "class_type" in v for v in pg.values()):

@@ -1,0 +1,31 @@
+IVIAU AI Studio Server (iviau-server)
+Copyright 2026 Marcos C. Monteiro / IVIAU AI Studio (https://iviau.org)
+
+This repository is licensed under the Apache License, Version 2.0.
+
+Third-Party Components Installed at Container Build Time
+--------------------------------------------------------
+The Dockerfile in this repository fetches and installs ComfyUI and third-party
+ComfyUI custom nodes, each governed by its own respective license:
+
+- ComfyUI (https://github.com/comfyanonymous/ComfyUI)
+- huchukato custom nodes:
+  - ComfyUI-QwenVL-Mod
+  - ComfyUI-RIFE-TensorRT-Auto
+  - ComfyUI-Upscaler-TensorRT-Auto
+  - ComfyUI-TagForge
+  - ComfyUI-PerfectVideoResolution
+  - ComfyUI-MiniMaxH3-Director-Enhanced
+  - ComfyUI-LTX-Director-Enhanced
+  - ComfyUI-HuggingFace
+- Kosinkadink/ComfyUI-VideoHelperSuite
+- yolain/ComfyUI-Easy-Use
+- pixaroma/ComfyUI-Pixaroma
+- kijai/ComfyUI-KJNodes
+- ltdrdata/ComfyUI-Impact-Pack & ComfyUI-Impact-Subpack
+- rgthree/rgthree-comfy
+- lbouaraba/comfyui-krea2edit
+- LBH-123-AI/Comfyui_Minimax_h3_latent_Upscaler
+- boobkake22/ComfyUI-FilmGrainLTXV
+
+Please review each upstream repository for its individual license terms.

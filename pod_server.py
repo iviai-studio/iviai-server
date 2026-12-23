@@ -1,7 +1,7 @@
 """RunPod API v2-compatible HTTP server for Pod mode (V2-only worker).
 
 Exposes /run, /runsync, /status/{id}, /cancel/{id}, /health, /object_info,
-and /files/{job_id}/{filename} for ForgeHub.
+and /files/{job_id}/{filename} for IVIAU AI Studio.
 """
 
 import asyncio
