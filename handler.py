@@ -176,7 +176,7 @@ def _wait_prep() -> None:
         time.sleep(2)
     if not os.path.exists(PREP_DONE):
         raise TimeoutError(
-            f"Volume preparation (populate-volume.sh) did not finish within {PREP_TIMEOUT_S}s"
+            f"Volume preparation (update-models.sh) did not finish within {PREP_TIMEOUT_S}s"
         )
 
 

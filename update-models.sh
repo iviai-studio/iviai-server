@@ -162,6 +162,41 @@ fi
 
 M="$VOL_ROOT/models"
 ETAG_DB="$M/.manifest.etags"
+PREP_STATUS="${PREP_STATUS:-}"
+
+write_prep_status() {
+    [ -n "$PREP_STATUS" ] || return 0
+    local status="$1"
+    local err_msg="${2:-}"
+    local total_n="${3:-0}"
+    local ok_n="${4:-0}"
+    local skip_n="${5:-0}"
+    local fail_n="${6:-0}"
+    local failed_list="${7:-}"
+    if command -v python3 >/dev/null 2>&1; then
+        python3 - "$PREP_STATUS" "$status" "$VOL_ROOT" "$EXPANDED_PROFILES" "$total_n" "$ok_n" "$skip_n" "$fail_n" "$err_msg" "$failed_list" << 'PY' || true
+import json, os, sys, time
+path, status, vol_root, profiles, total_n, ok_n, skip_n, fail_n, err_msg, failed_raw = sys.argv[1:11]
+failed_models = [x for x in failed_raw.split("\n") if x.strip()]
+payload = {
+    "status": status,
+    "vol_root": vol_root,
+    "profiles": [p.strip() for p in profiles.split(",") if p.strip()],
+    "total": int(total_n),
+    "downloaded": int(ok_n),
+    "skipped": int(skip_n),
+    "failed": int(fail_n),
+    "failed_models": failed_models,
+    "error": err_msg or None,
+    "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+}
+tmp = path + ".tmp"
+with open(tmp, "w", encoding="utf-8") as f:
+    json.dump(payload, f)
+os.replace(tmp, path)
+PY
+    fi
+}
 
 echo "=================================================================="
 echo " iviai-server — Network Volume Model Updater & Output Cleaner"
@@ -240,45 +275,95 @@ probe_remote() {
     return 0
 }
 
+_json_escape() {
+    local s="${1:-}"
+    s="${s//\\/\\\\}"
+    s="${s//\"/\\\"}"
+    s="${s//$'\n'/ }"
+    s="${s//$'\r'/ }"
+    printf '%s' "$s"
+}
+
+emit_event() {
+    printf '[IVIAI_EVENT] %s\n' "$1"
+}
+
+_classify_dl_error() {
+    local err_file="$1"
+    local raw=""
+    [ -f "$err_file" ] && raw=$(cat "$err_file" 2>/dev/null || true)
+    if printf '%s' "$raw" | grep -qiE "No space left on device|ENOSPC|disk full|not enough space"; then
+        printf 'Disco cheio no volume (No space left on device)'
+    elif printf '%s' "$raw" | grep -qiE "status=401|HTTP/[0-9.]+ 401|error: 401|returned error: 401"; then
+        printf 'HTTP 401 Unauthorized — verifique HF_TOKEN nas Configurações'
+    elif printf '%s' "$raw" | grep -qiE "status=403|HTTP/[0-9.]+ 403|error: 403|returned error: 403"; then
+        printf 'HTTP 403 Forbidden — verifique HF_TOKEN ou aceite a licença do modelo'
+    elif printf '%s' "$raw" | grep -qiE "status=404|HTTP/[0-9.]+ 404|error: 404|returned error: 404"; then
+        printf 'HTTP 404 Not Found — URL ou manifest desatualizado'
+    elif printf '%s' "$raw" | grep -qiE "status=429|HTTP/[0-9.]+ 429|error: 429|Too Many Requests"; then
+        printf 'HTTP 429 Rate Limit — configure HF_TOKEN nas Configurações'
+    elif printf '%s' "$raw" | grep -qiE "timed out|Timeout|Operation too slow|Connection reset"; then
+        printf 'Timeout / queda de conexão durante o download'
+    elif printf '%s' "$raw" | grep -qiE "Could not resolve|Name or service not known"; then
+        printf 'Erro de DNS / rede ao acessar o servidor'
+    else
+        local last_line
+        last_line=$(printf '%s\n' "$raw" | grep -v '^[[:space:]]*$' | tail -n 1 | cut -c1-140)
+        if [ -n "$last_line" ]; then
+            printf '%s' "$last_line"
+        else
+            printf 'Falha desconhecida no download'
+        fi
+    fi
+}
+
+LAST_DL_ERROR=""
+
 download_model() {
     local url="$1" dest="$2" expected_size="${3:-}"
-    local dir name ok=0 dl_start_ts
+    local dir name ok=0 dl_start_ts err_file="/tmp/iviai-dl-err.$$"
+    LAST_DL_ERROR=""
     dl_start_ts=$(date +%s)
     dir="$(dirname "$dest")"
     name="$(basename "$dest")"
     mkdir -p "$dir"
     local is_hf=0
     [[ "$url" =~ ^https://huggingface\.co/ ]] && is_hf=1
+    : > "$err_file"
 
     if command -v aria2c >/dev/null 2>&1; then
         local aria_hdr=()
         [ "$is_hf" = 1 ] && [ -n "$HF_TOKEN" ] && aria_hdr=(--header="Authorization: Bearer $HF_TOKEN")
         if aria2c -x 16 -s 16 -k 1M --continue=true --file-allocation=none \
             --allow-overwrite=true --auto-file-renaming=false --max-tries=5 --retry-wait=3 --timeout=60 \
-            --summary-interval=15 --console-log-level=warn \
-            "${aria_hdr[@]}" -d "$dir" -o "$name.tmp" "$url" && [ -f "$dest.tmp" ]; then
+            --summary-interval=15 --download-result=hide --console-log-level=error \
+            "${aria_hdr[@]}" -d "$dir" -o "$name.tmp" "$url" 2>"$err_file" && [ -f "$dest.tmp" ]; then
             ok=1
         fi
     fi
     if [ "$ok" = 0 ] && command -v curl >/dev/null 2>&1; then
         local curl_hdr=()
         [ "$is_hf" = 1 ] && [ -n "$HF_TOKEN" ] && curl_hdr=(-H "Authorization: Bearer $HF_TOKEN")
-        if curl -fSL -C - --retry 5 --retry-delay 3 --connect-timeout 30 \
-            "${curl_hdr[@]}" -o "$dest.tmp" "$url" && [ -f "$dest.tmp" ]; then
+        if curl -fsSL -C - --retry 5 --retry-delay 3 --connect-timeout 30 \
+            "${curl_hdr[@]}" -o "$dest.tmp" "$url" 2>>"$err_file" && [ -f "$dest.tmp" ]; then
             ok=1
         fi
     fi
     if [ "$ok" = 0 ]; then
         local dl_elapsed=$(( $(date +%s) - dl_start_ts ))
-        echo "  FAILED: $name (after $(format_duration "$dl_elapsed"))" >&2
+        LAST_DL_ERROR="$(_classify_dl_error "$err_file")"
+        rm -f "$err_file"
+        echo "  FAILED: $name — ${LAST_DL_ERROR} (after $(format_duration "$dl_elapsed"))" >&2
         return 1
     fi
+    rm -f "$err_file"
     if [ -n "$expected_size" ]; then
         local got_size
         got_size=$(stat -c%s "$dest.tmp" 2>/dev/null || echo 0)
         if [ "$got_size" != "$expected_size" ]; then
             local dl_elapsed=$(( $(date +%s) - dl_start_ts ))
-            echo "  FAILED: $name size mismatch (got $got_size, expected $expected_size, after $(format_duration "$dl_elapsed"))" >&2
+            LAST_DL_ERROR="Tamanho incompleto (recebido $(human_bytes "$got_size"), esperado $(human_bytes "$expected_size"))"
+            echo "  FAILED: $name — ${LAST_DL_ERROR} (after $(format_duration "$dl_elapsed"))" >&2
             return 1
         fi
     fi
@@ -346,10 +431,15 @@ sync_models() {
             fi
             rm -f "$p_tmp"
         fi
-        if [ "$loaded" = 0 ] && [ -f "$p_local" ]; then
-            cat "$p_local" >> "$manifest_raw"
-            printf '\n' >> "$manifest_raw"
-            loaded=1
+        if [ "$loaded" = 0 ]; then
+            for cand in "$p_local" "${MANIFESTS_DIR:-}/$p.txt" "/opt/serverless/manifests/$p.txt"; do
+                if [ -n "$cand" ] && [ -f "$cand" ]; then
+                    cat "$cand" >> "$manifest_raw"
+                    printf '\n' >> "$manifest_raw"
+                    loaded=1
+                    break
+                fi
+            done
         fi
         if [ "$loaded" = 0 ]; then
             echo "[manifest] warning: profile '$p' not found remotely or locally" >&2
@@ -362,6 +452,7 @@ sync_models() {
     if [ ! -s "$manifest_active" ]; then
         rm -f "$manifest_active"
         echo "error: no active profile manifests resolved for '$EXPANDED_PROFILES'" >&2
+        write_prep_status "error" "no active profile manifests resolved for '$EXPANDED_PROFILES'"
         return 1
     fi
 
@@ -383,6 +474,9 @@ sync_models() {
                 rm -f "$dep_tmp"
             fi
         fi
+        if [ ! -f "$dep_file" ] && [ -f "/opt/serverless/models-deprecated.txt" ]; then
+            dep_file="/opt/serverless/models-deprecated.txt"
+        fi
         if [ -f "$dep_file" ]; then
             while IFS=$'\t' read -r sub name; do
                 case "$sub" in ''|\#*) continue;; esac
@@ -403,8 +497,9 @@ sync_models() {
     fi
 
     mkdir -p "$M"
-    local total done_n=0 c_dl=0 c_upd=0 c_ok=0 c_fail=0
+    local total done_n=0 c_dl=0 c_upd=0 c_ok=0 c_fail=0 failed_list=""
     total=$(grep -vc '^\s*\(#\|$\)' "$manifest_active" || true)
+    emit_event "{\"event\":\"start\",\"total\":${total:-0},\"profiles\":\"$(_json_escape "$EXPANDED_PROFILES")\"}"
 
     while IFS=$'\t' read -r sub name url; do
         case "$sub" in ''|\#*) continue;; esac
@@ -412,20 +507,31 @@ sync_models() {
         local rel="$sub/$name"
         local dest="$M/$rel"
         if [ ! -f "$dest" ]; then
-            echo "[$done_n/$total] MISSING  $rel"
+            local resuming=false
+            [ -f "$dest.tmp" ] && resuming=true
+            if [ "$resuming" = true ]; then
+                echo "[$done_n/$total] RESUMING $rel"
+            else
+                echo "[$done_n/$total] MISSING  $rel"
+            fi
             [ "$DRY_RUN" = 1 ] && { c_dl=$((c_dl + 1)); continue; }
+            emit_event "{\"event\":\"downloading\",\"index\":${done_n},\"total\":${total},\"downloaded\":$((c_dl + c_upd)),\"skipped\":${c_ok},\"failed\":${c_fail},\"file\":\"$(_json_escape "$rel")\",\"resuming\":${resuming}}"
             probe_remote "$url" || true
             if download_model "$url" "$dest" "$REMOTE_SIZE"; then
                 save_etag "$rel" "$REMOTE_ETAG" "${REMOTE_SIZE:-$(stat -c%s "$dest" 2>/dev/null || echo 0)}"
                 c_dl=$((c_dl + 1))
+                emit_event "{\"event\":\"progress\",\"index\":${done_n},\"total\":${total},\"downloaded\":$((c_dl + c_upd)),\"skipped\":${c_ok},\"failed\":${c_fail},\"file\":\"$(_json_escape "$rel")\"}"
             else
                 c_fail=$((c_fail + 1))
+                failed_list="${failed_list}${rel} — ${LAST_DL_ERROR}"$'\n'
+                emit_event "{\"event\":\"fail\",\"index\":${done_n},\"total\":${total},\"downloaded\":$((c_dl + c_upd)),\"skipped\":${c_ok},\"failed\":${c_fail},\"file\":\"$(_json_escape "$rel")\",\"reason\":\"$(_json_escape "$LAST_DL_ERROR")\"}"
             fi
             continue
         fi
         if [ "$MISSING_ONLY" = 1 ]; then
             echo "[$done_n/$total] OK       $rel (present)"
             c_ok=$((c_ok + 1))
+            emit_event "{\"event\":\"progress\",\"index\":${done_n},\"total\":${total},\"downloaded\":$((c_dl + c_upd)),\"skipped\":${c_ok},\"failed\":${c_fail},\"file\":\"$(_json_escape "$rel")\"}"
             continue
         fi
         local local_size saved_etag reason=""
@@ -440,19 +546,25 @@ sync_models() {
             if [ -n "$reason" ]; then
                 echo "[$done_n/$total] UPDATE   $rel — $reason"
                 [ "$DRY_RUN" = 1 ] && { c_upd=$((c_upd + 1)); continue; }
+                emit_event "{\"event\":\"downloading\",\"index\":${done_n},\"total\":${total},\"downloaded\":$((c_dl + c_upd)),\"skipped\":${c_ok},\"failed\":${c_fail},\"file\":\"$(_json_escape "$rel")\",\"resuming\":false}"
                 if download_model "$url" "$dest" "$REMOTE_SIZE"; then
                     save_etag "$rel" "$REMOTE_ETAG" "${REMOTE_SIZE:-$(stat -c%s "$dest" 2>/dev/null || echo 0)}"
                     c_upd=$((c_upd + 1))
+                    emit_event "{\"event\":\"progress\",\"index\":${done_n},\"total\":${total},\"downloaded\":$((c_dl + c_upd)),\"skipped\":${c_ok},\"failed\":${c_fail},\"file\":\"$(_json_escape "$rel")\"}"
                 else
                     c_fail=$((c_fail + 1))
+                    failed_list="${failed_list}${rel} — ${LAST_DL_ERROR}"$'\n'
+                    emit_event "{\"event\":\"fail\",\"index\":${done_n},\"total\":${total},\"downloaded\":$((c_dl + c_upd)),\"skipped\":${c_ok},\"failed\":${c_fail},\"file\":\"$(_json_escape "$rel")\",\"reason\":\"$(_json_escape "$LAST_DL_ERROR")\"}"
                 fi
             else
                 echo "[$done_n/$total] OK       $rel"
                 c_ok=$((c_ok + 1))
+                emit_event "{\"event\":\"progress\",\"index\":${done_n},\"total\":${total},\"downloaded\":$((c_dl + c_upd)),\"skipped\":${c_ok},\"failed\":${c_fail},\"file\":\"$(_json_escape "$rel")\"}"
             fi
         else
             echo "[$done_n/$total] WARN     $rel (HEAD check failed)"
             c_ok=$((c_ok + 1))
+            emit_event "{\"event\":\"progress\",\"index\":${done_n},\"total\":${total},\"downloaded\":$((c_dl + c_upd)),\"skipped\":${c_ok},\"failed\":${c_fail},\"file\":\"$(_json_escape "$rel")\"}"
         fi
     done < "$manifest_active"
 
@@ -477,6 +589,11 @@ sync_models() {
     rm -f "$manifest_active"
     local sync_elapsed=$(( $(date +%s) - sync_start_ts ))
     echo "── Summary: ok=$c_ok downloaded=$c_dl updated=$c_upd failed=$c_fail elapsed=$(format_duration "$sync_elapsed") ──"
+    if [ "$c_fail" -gt 0 ]; then
+        write_prep_status "partial" "Failed to download ${c_fail} model(s) onto ${VOL_ROOT}" "$total" "$((c_dl + c_upd))" "$c_ok" "$c_fail" "$failed_list"
+    else
+        write_prep_status "ok" "" "$total" "$((c_dl + c_upd))" "$c_ok" "0" ""
+    fi
     [ "$c_fail" -eq 0 ]
 }
 

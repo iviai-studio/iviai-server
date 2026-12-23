@@ -92,7 +92,7 @@ YAML
     if _is_truthy "$VOLUME_READ_ONLY"; then
         printf '{"status":"readonly","vol_root":"%s","error":null}\n' "$VOL_ROOT" > "$PREP_STATUS" 2>/dev/null || true
     elif _is_truthy "${VOLUME_AUTOPOPULATE:-false}"; then
-        /opt/serverless/populate-volume.sh || echo "entrypoint: volume populate failed — jobs may error on missing models" >&2
+        MANIFESTS_DIR=/opt/serverless/manifests /opt/serverless/update-models.sh --missing-only --local --no-install || echo "entrypoint: volume populate failed — jobs may error on missing models" >&2
     else
         printf '{"status":"disabled","vol_root":"%s","error":null}\n' "$VOL_ROOT" > "$PREP_STATUS" 2>/dev/null || true
     fi

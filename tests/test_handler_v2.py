@@ -275,7 +275,7 @@ def test_wait_prep_raises_on_timeout(tmp_path: Path):
     missing_done = tmp_path / "never-created.done"
     with patch.object(worker, "PREP_DONE", str(missing_done)), \
          patch.object(worker, "PREP_TIMEOUT_S", 0):
-        with pytest.raises(TimeoutError, match="populate-volume.sh"):
+        with pytest.raises(TimeoutError, match="update-models.sh"):
             worker._wait_prep()
 
 
