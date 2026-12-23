@@ -1,5 +1,5 @@
-# iviau-server — V2-only multi-model ComfyUI server (Serverless + Pod + self-hosted, CUDA 13.0)
-ARG BASE_IMAGE=marcoscmonteiro/iviau-server-base:cu130-pt210
+# iviai-server — V2-only multi-model ComfyUI server (Serverless + Pod + self-hosted, CUDA 13.0)
+ARG BASE_IMAGE=marcoscmonteiro/iviai-server-base:cu130-pt210
 FROM ${BASE_IMAGE}
 
 ENV GIT_TERMINAL_PROMPT=0
@@ -102,7 +102,7 @@ ENV COMFYUI_DIR="/opt/comfyui-baked" \
 
 EXPOSE 8188 8000
 
-ARG PROJECT_NAME="runpod-forgehub"
+ARG PROJECT_NAME="iviai-server"
 ARG APP_VERSION="v0.1.0"
 ARG BUILD_NUMBER="0"
 

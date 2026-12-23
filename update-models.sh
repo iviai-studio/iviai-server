@@ -9,12 +9,12 @@
 #   GITHUB_TOKEN     GitHub access token
 #   VOL_ROOT         Network volume mount point (auto-detected)
 #   MODEL_PROFILES   Comma-separated profile list (default: core,mmh3)
-#   MANIFEST_REPO    GitHub repo (default: iviau-ai-studio/iviau-server)
+#   MANIFEST_REPO    GitHub repo (default: iviai-studio/iviai-server)
 #   MANIFEST_BRANCH  GitHub branch or tag (default: main)
 set -uo pipefail
 SCRIPT_START_TS=$(date +%s)
 
-REPO="${MANIFEST_REPO:-iviau-ai-studio/iviau-server}"
+REPO="${MANIFEST_REPO:-iviai-studio/iviai-server}"
 BRANCH="${MANIFEST_BRANCH:-main}"
 MODEL_PROFILES_ARG=""
 MODEL_PROFILES="${MODEL_PROFILES:-}"
@@ -44,7 +44,7 @@ Model sync options:
   --missing-only           Only download missing models (skip HEAD update checks)
   --local                  Use local manifests/<profile>.txt on the volume
   --branch <ref>           GitHub branch or tag (default: main)
-  --repo <owner/repo>      GitHub repository (default: iviau-ai-studio/iviau-server)
+  --repo <owner/repo>      GitHub repository (default: iviai-studio/iviai-server)
   --self-update            Update this script from GitHub before running
   --prune-models           Move obsolete models (not in manifest) to models/.trash/
   --no-gc                  Skip pre-download removal of models-deprecated.txt
@@ -164,7 +164,7 @@ M="$VOL_ROOT/models"
 ETAG_DB="$M/.manifest.etags"
 
 echo "=================================================================="
-echo " iviau-server — Network Volume Model Updater & Output Cleaner"
+echo " iviai-server — Network Volume Model Updater & Output Cleaner"
 echo "=================================================================="
 echo " Volume root : $VOL_ROOT"
 echo " Profiles    : $EXPANDED_PROFILES"
@@ -191,7 +191,7 @@ gh_fetch() {
     local hdr=()
     [ -n "$GITHUB_TOKEN" ] && hdr=(-H "Authorization: Bearer $GITHUB_TOKEN")
     if command -v curl >/dev/null 2>&1; then
-        curl -fsSL --max-time 60 -H "User-Agent: iviau-server-updater" "${hdr[@]}" -o "$dest" "$url"
+        curl -fsSL --max-time 60 -H "User-Agent: iviai-server-updater" "${hdr[@]}" -o "$dest" "$url"
     elif command -v wget >/dev/null 2>&1; then
         local whdr=()
         [ -n "$GITHUB_TOKEN" ] && whdr=(--header="Authorization: Bearer $GITHUB_TOKEN")
@@ -323,8 +323,8 @@ bootstrap_tools
 sync_models() {
     local sync_start_ts
     sync_start_ts=$(date +%s)
-    local manifest_raw="/tmp/iviau-server-manifest-raw.$$.txt"
-    local manifest_active="/tmp/iviau-server-manifest.$$.txt"
+    local manifest_raw="/tmp/iviai-server-manifest-raw.$$.txt"
+    local manifest_active="/tmp/iviai-server-manifest.$$.txt"
     : > "$manifest_raw"
     : > "$manifest_active"
     mkdir -p "$VOL_ROOT/manifests"

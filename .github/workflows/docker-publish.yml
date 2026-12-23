@@ -23,7 +23,7 @@ concurrency:
 
 env:
   REGISTRY: ghcr.io
-  IMAGE_NAME: iviau-ai-studio/iviau-server
+  IMAGE_NAME: iviai-studio/iviai-server
 
 jobs:
   test:
@@ -95,7 +95,7 @@ jobs:
         with:
           images: |
             ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
-            ${{ vars.DOCKERHUB_USERNAME || 'marcoscmonteiro' }}/iviau-server
+            ${{ vars.DOCKERHUB_USERNAME || 'marcoscmonteiro' }}/iviai-server
           tags: |
             type=raw,value=latest,enable={{is_default_branch}}
             type=raw,value=pod,enable={{is_default_branch}}
@@ -103,10 +103,10 @@ jobs:
             type=ref,event=tag
             type=raw,value=${{ github.event.inputs.extra_tag }},enable=${{ github.event.inputs.extra_tag != '' }}
           labels: |
-            org.opencontainers.image.title=iviau-server
+            org.opencontainers.image.title=iviai-server
             org.opencontainers.image.version=${{ steps.ver.outputs.full }}
-            org.opencontainers.image.description=iviau-server (${{ steps.ver.outputs.full }}) — V2-only multi-model ComfyUI server for IVIAU AI Studio (Serverless + Pod)
-            org.opencontainers.image.source=https://github.com/iviau-ai-studio/iviau-server
+            org.opencontainers.image.description=iviai-server (${{ steps.ver.outputs.full }}) — V2-only multi-model ComfyUI server for IVIAI Studio (Serverless + Pod)
+            org.opencontainers.image.source=https://github.com/iviai-studio/iviai-server
             org.opencontainers.image.licenses=Apache-2.0
 
       - name: Build and push Docker image
@@ -120,12 +120,12 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           annotations: |
             ${{ steps.meta.outputs.annotations }}
-            index:org.opencontainers.image.title=runpod-forgehub
+            index:org.opencontainers.image.title=iviai-server
             index:org.opencontainers.image.version=${{ steps.ver.outputs.full }}
-            index:org.opencontainers.image.description=runpod-forgehub (${{ steps.ver.outputs.full }}) — V2-only multi-model ComfyUI dual-mode worker (Serverless + Pod)
-            manifest:org.opencontainers.image.description=runpod-forgehub (${{ steps.ver.outputs.full }}) — V2-only multi-model ComfyUI dual-mode worker (Serverless + Pod)
+            index:org.opencontainers.image.description=iviai-server (${{ steps.ver.outputs.full }}) — V2-only multi-model ComfyUI dual-mode worker (Serverless + Pod)
+            manifest:org.opencontainers.image.description=iviai-server (${{ steps.ver.outputs.full }}) — V2-only multi-model ComfyUI dual-mode worker (Serverless + Pod)
           build-args: |
-            PROJECT_NAME=runpod-forgehub
+            PROJECT_NAME=iviai-server
             APP_VERSION=${{ steps.ver.outputs.base }}
             BUILD_NUMBER=${{ steps.ver.outputs.build }}
             MODEL_PROFILES=${{ github.event.inputs.model_profiles || 'core,mmh3' }}

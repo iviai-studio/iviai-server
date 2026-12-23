@@ -1,20 +1,20 @@
 #!/usr/bin/env bash
 # pod-script-load-models.sh — Bootstrap initial model population on a RunPod Global/Network Volume
-# from a fresh Ubuntu CPU Pod using a chosen iviau-server branch (default: main).
+# from a fresh Ubuntu CPU Pod using a chosen iviai-server branch (default: main).
 #
 # Usage (inside an Ubuntu CPU Pod):
 #   bash pod-script-load-models.sh [OPTIONS]
 #
 # 1) Interactive SSH (survives SSH disconnect via --detach):
-#   curl -fsSL https://raw.githubusercontent.com/iviau-ai-studio/iviau-server/main/pod-script-load-models.sh \
+#   curl -fsSL https://raw.githubusercontent.com/iviai-studio/iviai-server/main/pod-script-load-models.sh \
 #     | bash -s -- --branch main --profiles core,mmh3 --detach
 #   tail -f /tmp/update-models.log
 #
 # 2) RunPod Pod "Container Start Command" (auto-terminates Pod when done; requires RUNPOD_API_KEY env):
-#   bash -c 'curl -fsSL https://raw.githubusercontent.com/iviau-ai-studio/iviau-server/main/pod-script-load-models.sh | bash -s -- --branch main --profiles core,mmh3 --background --terminate-pod'
+#   bash -c 'curl -fsSL https://raw.githubusercontent.com/iviai-studio/iviai-server/main/pod-script-load-models.sh | bash -s -- --branch main --profiles core,mmh3 --background --terminate-pod'
 #
 # Env:
-#   MANIFEST_REPO    GitHub repo (default: iviau-ai-studio/iviau-server)
+#   MANIFEST_REPO    GitHub repo (default: iviai-studio/iviai-server)
 #   MANIFEST_BRANCH  GitHub branch or tag (default: main)
 #   MODEL_PROFILES   Comma-separated profile list (default: core,mmh3)
 #   VOL_ROOT         Volume mount path (auto: /runpod-volume if present, else /workspace)
@@ -25,7 +25,7 @@
 #   GITHUB_TOKEN     Optional GitHub token (or GH_TOKEN)
 set -euo pipefail
 
-MANIFEST_REPO="${MANIFEST_REPO:-iviau-ai-studio/iviau-server}"
+MANIFEST_REPO="${MANIFEST_REPO:-iviai-studio/iviai-server}"
 MANIFEST_BRANCH="${MANIFEST_BRANCH:-main}"
 MODEL_PROFILES="${MODEL_PROFILES:-core,mmh3}"
 VOL_ROOT="${VOL_ROOT:-}"
@@ -42,7 +42,7 @@ Usage: bash pod-script-load-models.sh [OPTIONS]
 
 Options:
   --branch <ref>           GitHub branch or tag to pull manifests/script from (default: main)
-  --repo <owner/repo>      GitHub repository (default: iviau-ai-studio/iviau-server)
+  --repo <owner/repo>      GitHub repository (default: iviai-studio/iviai-server)
   --profiles <csv>         Comma-separated model profiles (default: core,mmh3)
   --vol-root <path>        Override volume mount path (default: /runpod-volume or /workspace)
   --log-file <path>        Log file path (default: /tmp/update-models.log)
