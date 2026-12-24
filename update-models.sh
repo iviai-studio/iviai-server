@@ -593,6 +593,34 @@ sync_models() {
         write_prep_status "partial" "Failed to download ${c_fail} model(s) onto ${VOL_ROOT}" "$total" "$((c_dl + c_upd))" "$c_ok" "$c_fail" "$failed_list"
     else
         write_prep_status "ok" "" "$total" "$((c_dl + c_upd))" "$c_ok" "0" ""
+        if [ "$DRY_RUN" = 0 ] && command -v python3 >/dev/null 2>&1; then
+            python3 - "$M/.iviai-profiles.json" "$EXPANDED_PROFILES" "$total" "$((c_dl + c_upd))" "$c_ok" "$PRUNE_MODELS" << 'PY' || true
+import json, os, sys, time
+path, profiles_csv, total_n, dl_n, ok_n, pruned = sys.argv[1:7]
+new_profiles = [p.strip() for p in profiles_csv.split(",") if p.strip()]
+existing = []
+if pruned != "1" and os.path.isfile(path):
+    try:
+        prev = json.load(open(path, "r", encoding="utf-8"))
+        if isinstance(prev, dict) and isinstance(prev.get("profiles"), list):
+            existing = [str(p).strip() for p in prev["profiles"] if str(p).strip()]
+    except Exception:
+        pass
+merged = list(dict.fromkeys(existing + new_profiles))
+payload = {
+    "profiles": merged,
+    "last_synced_profiles": new_profiles,
+    "total": int(total_n),
+    "downloaded": int(dl_n),
+    "skipped": int(ok_n),
+    "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+}
+tmp = path + ".tmp"
+with open(tmp, "w", encoding="utf-8") as f:
+    json.dump(payload, f, indent=2)
+os.replace(tmp, path)
+PY
+        fi
     fi
     [ "$c_fail" -eq 0 ]
 }

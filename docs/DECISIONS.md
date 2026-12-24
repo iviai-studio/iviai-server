@@ -151,3 +151,12 @@
   1. Pair a read-only Global/Network Volume (models) with an unmounted, small (10 GB) S3-capable RunPod Network Volume (or optional Cloudflare R2) as a temporary output buffer, and add `_prune_s3_outputs()` in `handler.py` to garbage-collect expired (`>24h`) objects on `*.runpod.io` S3 volumes even when `VOLUME_READ_ONLY=true`.
   2. Auto-fill missing scalar `required` widget inputs from `/object_info` defaults via `_fill_missing_required_defaults()` before queueing, and raise `RuntimeError` in `_queue_and_wait()` whenever `/prompt` returns non-empty `node_errors`.
 - **Consequences:** Serverless deployments can stay 100% within RunPod using Global Volumes without second-provider lock-in, and upstream node schema additions no longer fail silently with 0 outputs.
+
+## ADR-018: Unify All Volume Model Loading on `update-models.sh` and Remove `populate-volume.sh`
+- **Date:** 2026-12-23
+- **Status:** Accepted
+- **Context:** Maintaining two separate scripts (`populate-volume.sh` and `update-models.sh`) caused confusion and regressions: `populate-volume.sh` sent `HF_TOKEN` to non-HuggingFace hosts, ran `aria2c -q` with zero progress feedback, fell back to `wget` (absent on minimal `runpod/base` CPU images), and skipped size/ETag verification.
+- **Decision:**
+  1. Port `PREP_STATUS` atomic JSON telemetry and local `MANIFESTS_DIR` fallback into `update-models.sh`, switch `serverless-entrypoint.sh` to invoke `update-models.sh --missing-only --local --no-install`, and remove `populate-volume.sh` from the repository and `Dockerfile`.
+  2. Add `--download-result=hide --console-log-level=error` to `aria2c`, `_classify_dl_error()` error classification, structured `[IVIAI_EVENT]` JSON progress/failure lines (with `.tmp` resume detection), and atomic `$VOL_ROOT/models/.iviai-profiles.json` profile tracking.
+- **Consequences:** Single, reliable model-sync engine across CPU populate Pods, `iviai-server` Pods, and manual SSH runs, with clear error causes and machine-readable progress for IVIAI Studio.
