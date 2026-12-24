@@ -43,7 +43,8 @@ S3_PREFIX = os.environ.get("S3_OUTPUT_PREFIX", "outputs")
 
 PREP_DONE = os.environ.get("PREP_DONE", "/tmp/comfy-prep.done")
 PREP_STATUS = os.environ.get("PREP_STATUS", "/tmp/comfy-prep.status.json")
-PREP_TIMEOUT_S = int(os.environ.get("COMFY_PREP_TIMEOUT_S", "900"))
+_DEFAULT_PREP_TIMEOUT = "900" if os.environ.get("VOLUME_READ_ONLY", "true").strip().lower() in ("1", "true", "yes", "on") else "3600"
+PREP_TIMEOUT_S = int(os.environ.get("COMFY_PREP_TIMEOUT_S", _DEFAULT_PREP_TIMEOUT))
 
 _BOOT_DONE = threading.Event()
 _BOOT_ERR: Exception | None = None
