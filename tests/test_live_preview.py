@@ -332,3 +332,79 @@ def test_parse_comfy_binary_preview_rejects_invalid_magic():
     parsed = worker._parse_comfy_binary_preview(good_type1)
     assert parsed is not None
     assert parsed[1] == "image/jpeg"
+
+
+def test_live_preview_disabled_bypass_and_extra_data_none(monkeypatch):
+    import json
+    from unittest.mock import AsyncMock
+
+    graph = {
+        "10": {"class_type": "UNETLoader", "inputs": {"unet_name": "model.safetensors"}},
+        "14": {"class_type": "KSampler", "inputs": {"model": ["10", 0], "steps": 20}},
+    }
+    obj_info = {"ModelPreviewOverrideKJ": {"input": {"required": {"model": ["MODEL"]}}}}
+
+    res_false = worker._inject_live_preview(graph, False, obj_info)
+    res_dict_false = worker._inject_live_preview(graph, {"enabled": False}, obj_info)
+    assert "_fh_preview_kj" not in res_false
+    assert "_fh_preview_kj" not in res_dict_false
+    assert res_false["14"]["inputs"]["model"] == ["10", 0]
+
+    captured_prompts = []
+
+    def fake_http(path, payload=None, timeout=60):
+        if path == "/prompt":
+            captured_prompts.append(payload)
+            return json.dumps({"prompt_id": "p-1"})
+        if path == "/history/p-1":
+            return json.dumps({"p-1": {"status": {"completed": True}, "outputs": {}}})
+        return "{}"
+
+    monkeypatch.setattr(worker, "_http", fake_http)
+    import aiohttp
+    monkeypatch.setattr(aiohttp.ClientSession, "ws_connect", AsyncMock(side_effect=RuntimeError("no ws")))
+
+    asyncio.run(worker._queue_and_wait(graph, live_preview_cfg={"enabled": False}))
+    assert len(captured_prompts) == 1
+    assert captured_prompts[0].get("extra_data") == {"preview_method": "none"}
+
+    captured_prompts.clear()
+    asyncio.run(worker._queue_and_wait(graph, live_preview_cfg=None))
+    assert len(captured_prompts) == 1
+    assert "extra_data" not in captured_prompts[0]
+
+
+def test_handle_v2_live_preview_disabled_skips_injection(monkeypatch):
+    from unittest.mock import AsyncMock
+    captured = {}
+
+    async def fake_queue_and_wait(prompt, **kwargs):
+        captured["prompt"] = prompt
+        captured["preview_ctx"] = worker._PREVIEW_CTX
+        captured["cfg_ctx"] = worker._LIVE_PREVIEW_CFG_CTX
+        return {"outputs": {}}
+
+    monkeypatch.setattr(worker, "_get_cached_object_info", AsyncMock(return_value={
+        "ModelPreviewOverrideKJ": {"input": {"required": {"model": ["MODEL"]}}},
+        "UNETLoader": {"input": {"required": {"unet_name": [["m.safetensors"]]}}},
+        "KSampler": {"input": {"required": {"model": ["MODEL"], "steps": ["INT", {"default": 20}]}}},
+    }))
+    monkeypatch.setattr(worker, "_preflight_validate", lambda *a, **kw: None)
+    monkeypatch.setattr(worker, "_queue_and_wait", fake_queue_and_wait)
+    monkeypatch.setattr(worker, "_collect_outputs", lambda *a, **kw: ([], {}))
+    monkeypatch.setattr(worker, "_ensure_comfy", AsyncMock(return_value=None))
+    monkeypatch.setattr(worker, "_prune_volume_outputs", lambda *a, **kw: None)
+    monkeypatch.setattr(worker, "_collect_new_files", lambda *a, **kw: [])
+
+    base_graph = {
+        "10": {"class_type": "UNETLoader", "inputs": {"unet_name": "m.safetensors"}},
+        "14": {"class_type": "KSampler", "inputs": {"model": ["10", 0], "steps": 20}},
+    }
+    for lp_val in (False, {"enabled": False}):
+        captured.clear()
+        asyncio.run(worker.handler(
+            {"id": "job-v2-lp-off", "input": {"prompt_graph": base_graph, "live_preview": lp_val}},
+        ))
+        assert "_fh_preview_kj" not in captured["prompt"]
+        assert captured["preview_ctx"] is None
+        assert captured["cfg_ctx"] == {"enabled": False}

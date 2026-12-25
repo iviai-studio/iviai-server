@@ -676,7 +676,7 @@ def _inject_live_preview(
     """Non-destructively inject ModelPreviewOverrideKJ in-memory when configured or in auto mode."""
     import copy
     cloned = copy.deepcopy(prompt)
-    if isinstance(live_preview_cfg, dict) and live_preview_cfg.get("enabled") is False:
+    if live_preview_cfg is False or (isinstance(live_preview_cfg, dict) and live_preview_cfg.get("enabled") is False):
         return cloned
     mode = str((live_preview_cfg or {}).get("mode") or "auto").strip().lower()
     if mode not in ("auto", "video_kj"):
@@ -968,8 +968,15 @@ async def _queue_and_wait(
 
     try:
         try:
+            lp_off = (
+                live_preview_cfg is False
+                or (isinstance(live_preview_cfg, dict) and live_preview_cfg.get("enabled") is False)
+            )
+            prompt_payload: dict[str, Any] = {"prompt": prompt, "client_id": client_id}
+            if lp_off:
+                prompt_payload["extra_data"] = {"preview_method": "none"}
             resp = json.loads(await asyncio.to_thread(
-                _http, "/prompt", {"prompt": prompt, "client_id": client_id}, 60,
+                _http, "/prompt", prompt_payload, 60,
             ))
         except RuntimeError as exc:
             msg = str(exc)
@@ -1735,9 +1742,10 @@ async def handler(job: dict[str, Any]) -> dict[str, Any]:
     prompt = _sync_pixaroma_seed_state(prompt)
 
     raw_lp = inputs.get("live_preview")
-    live_preview_cfg = raw_lp if isinstance(raw_lp, dict) else None
-    lp_disabled = raw_lp is False or (isinstance(live_preview_cfg, dict) and live_preview_cfg.get("enabled") is False)
-    prompt = _inject_live_preview(prompt, live_preview_cfg, object_info)
+    lp_disabled = raw_lp is False or (isinstance(raw_lp, dict) and raw_lp.get("enabled") is False)
+    live_preview_cfg = {"enabled": False} if lp_disabled else (raw_lp if isinstance(raw_lp, dict) else None)
+    if not lp_disabled:
+        prompt = _inject_live_preview(prompt, live_preview_cfg, object_info)
     preview_reporter = None if lp_disabled else _PreviewReporter(job, emit_progress)
 
     print(f"[handler] queuing V2 prompt ({len(prompt)} nodes)", flush=True)

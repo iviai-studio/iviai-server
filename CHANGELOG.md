@@ -4,6 +4,9 @@ All notable changes to `runpod-forgehub` are documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- **Per-Job Live Preview Bypass (`handler.py`, `tests/test_live_preview.py`)** — fixed `handler()` and `_inject_live_preview()` to honor both `live_preview=False` and `{"enabled": False}` without injecting `ModelPreviewOverrideKJ` or creating `_PreviewReporter`, and updated `_queue_and_wait()` to pass `extra_data={"preview_method": "none"}` to ComfyUI `/prompt` when preview is disabled (suppressing ComfyUI's `--preview-method taesd` boot default for that job while keeping it active for subsequent jobs).
+
 ### Changed
 - **IVIai Studio Brand Standardization (`.runpod/hub.json`, `README.md`)** — standardized user-visible references from `IVIAI Studio` to `IVIai Studio` while keeping `iviai-server` repository and container image slugs unchanged.
 

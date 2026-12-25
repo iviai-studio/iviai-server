@@ -160,3 +160,13 @@
   1. Port `PREP_STATUS` atomic JSON telemetry and local `MANIFESTS_DIR` fallback into `update-models.sh`, switch `serverless-entrypoint.sh` to invoke `update-models.sh --missing-only --local --no-install`, and remove `populate-volume.sh` from the repository and `Dockerfile`.
   2. Add `--download-result=hide --console-log-level=error` to `aria2c`, `_classify_dl_error()` error classification, structured `[IVIAI_EVENT]` JSON progress/failure lines (with `.tmp` resume detection), and atomic `$VOL_ROOT/models/.iviai-profiles.json` profile tracking.
 - **Consequences:** Single, reliable model-sync engine across CPU populate Pods, `iviai-server` Pods, and manual SSH runs, with clear error causes and machine-readable progress for IVIAI Studio.
+
+## ADR-019: Per-Job Live Preview Bypass via `extra_data.preview_method = "none"`
+
+- **Date:** 2026-12-25
+- **Status:** Accepted
+- **Context:** When IVIAI Studio submitted `live_preview: False` or `{"enabled": False}`, `handler()` converted non-dict `False` into `None` and still injected `ModelPreviewOverrideKJ` (`taeh3`/`taeltx2_3`/`audio_vae` + MP4/WebP encoding), and ComfyUI's `--preview-method taesd` boot flag continued decoding latents on every sampler step. On multi-frame video workflows (`preview_frames=240`), this added ~5–25s and ~0.5–1.5 GB VRAM overhead even when the user disabled Live Preview.
+- **Decision:**
+  1. Skip `_inject_live_preview()` and set `_PREVIEW_CTX = None` whenever `inputs["live_preview"]` is `False` or `{"enabled": False}`, normalizing `_LIVE_PREVIEW_CFG_CTX` to `{"enabled": False}`.
+  2. In `_queue_and_wait()`, include `"extra_data": {"preview_method": "none"}` in the `POST /prompt` payload when preview is disabled; ComfyUI `v0.49.3` (`PromptExecutor.execute_async`) applies `set_preview_method("none")` for that prompt and automatically restores `default_preview_method` (`"taesd"`) on subsequent prompts that omit `extra_data.preview_method`.
+- **Consequences:** Zero GPU/CPU preview overhead when Live Preview is disabled, with full isolation between consecutive jobs and zero impact on existing `/prompt` payloads when preview is enabled.
