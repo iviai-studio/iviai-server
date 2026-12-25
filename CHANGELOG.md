@@ -4,6 +4,9 @@ All notable changes to `runpod-forgehub` are documented in this file.
 
 ## [Unreleased]
 
+### Changed
+- **IVIai Studio Brand Standardization (`.runpod/hub.json`, `README.md`)** — standardized user-visible references from `IVIAI Studio` to `IVIai Studio` while keeping `iviai-server` repository and container image slugs unchanged.
+
 ### Added
 - **S3 API Output Garbage Collection (`handler.py`)** — added `_prune_s3_outputs()` (via `asyncio.to_thread`) to delete expired (`>24h`) objects from external/unmounted `*.runpod.io` S3 Network Volumes even when `VOLUME_READ_ONLY=true` (skipped for non-RunPod hosts such as Cloudflare R2).
 - **Required Widget Auto-Fill (`handler.py`)** — added `_fill_missing_required_defaults()` to populate missing scalar `required` widget inputs from ComfyUI `/object_info` defaults before queueing (e.g. `QwenVL_Unified.style_tag="None"`).

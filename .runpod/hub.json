@@ -1,6 +1,6 @@
 {
-  "title": "IVIAI Studio Server (V2) - Multi-Model ComfyUI",
-  "description": "V2-only multi-model ComfyUI server (Serverless + Pod) for IVIAI Studio. Executes pre-resolved API prompt_graph payloads with explicit media_targets and modular MODEL_PROFILES auto-provisioning.",
+  "title": "IVIai Studio Server (V2) - Multi-Model ComfyUI",
+  "description": "V2-only multi-model ComfyUI server (Serverless + Pod) for IVIai Studio. Executes pre-resolved API prompt_graph payloads with explicit media_targets and modular MODEL_PROFILES auto-provisioning.",
   "type": "serverless",
   "category": "video",
   "config": {
@@ -73,5 +73,5 @@
     ]
   },
   "version": "v0.1.0",
-  "changelog": "## v0.1.0\n\n- Initial V2-only multi-model dual-mode (Serverless + Pod) server for IVIAI Studio\n- Modular manifests (`manifests/core.txt`, `manifests/mmh3.txt`) controlled by `MODEL_PROFILES`\n- `object_info` introspection (`action: \"object_info\"` and `GET /object_info`)\n"
+  "changelog": "## v0.1.0\n\n- Initial V2-only multi-model dual-mode (Serverless + Pod) server for IVIai Studio\n- Modular manifests (`manifests/core.txt`, `manifests/mmh3.txt`) controlled by `MODEL_PROFILES`\n- `object_info` introspection (`action: \"object_info\"` and `GET /object_info`)\n"
 }

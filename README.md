@@ -1,6 +1,6 @@
 # iviai-server
 
-V2-only, multi-model ComfyUI server (RunPod **Serverless** + **Pod**, designed to expand to **Vast.ai** and self-hosted GPU servers) for **[IVIAI Studio](https://github.com/iviai-studio/iviai-studio)** ([iviai.org](https://iviai.org)).
+V2-only, multi-model ComfyUI server (RunPod **Serverless** + **Pod**, designed to expand to **Vast.ai** and self-hosted GPU servers) for **[IVIai Studio](https://github.com/iviai-studio/iviai-studio)** ([iviai.org](https://iviai.org)).
 
 Built on top of [iviai-server-base](https://github.com/iviai-studio/iviai-server-base). See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/BUSINESS.md](docs/BUSINESS.md), [docs/DECISIONS.md](docs/DECISIONS.md), and [docs/BACKLOG.md](docs/BACKLOG.md) for design details.
 
@@ -16,7 +16,7 @@ Built on top of [iviai-server-base](https://github.com/iviai-studio/iviai-server
 ## Deploy as a RunPod Pod
 
 1. **Image:** `marcoscmonteiro/iviai-server:pod` (Docker Hub — fastest pull on RunPod) or `ghcr.io/iviai-studio/iviai-server:pod` (or `:latest`).
-2. **Ports:** Expose HTTP **`8188`** (ComfyUI Web UI) and **`8000`** (IVIAI Studio / RunPod-compatible V2 API).
+2. **Ports:** Expose HTTP **`8188`** (ComfyUI Web UI) and **`8000`** (IVIai Studio / RunPod-compatible V2 API).
 3. **Storage:** Attach a Network Volume at `/workspace` (recommended ≥160GB) and Container Disk ≥30GB.
 4. **Environment variables:**
    - `POD_API_KEY` (recommended): Bearer token for `/run`, `/runsync`, `/status/{id}`, `/cancel/{id}`, `/object_info`.
@@ -28,7 +28,7 @@ Built on top of [iviai-server-base](https://github.com/iviai-studio/iviai-server
        `curl -fsSL https://raw.githubusercontent.com/iviai-studio/iviai-server/main/pod-script-load-models.sh | bash -s -- --branch main --profiles core,mmh3 --detach` (then `tail -f /tmp/update-models.log`).
      - **Pod Container Start Command (auto-terminates Pod when done; requires `RUNPOD_API_KEY`):**
        `bash -c 'curl -fsSL https://raw.githubusercontent.com/iviai-studio/iviai-server/main/pod-script-load-models.sh | bash -s -- --branch main --profiles core,mmh3 --background --terminate-pod'`
-   - **Cloudflare R2 (Serverless large-file offload):** configure `S3_ENDPOINT_URL`, `S3_BUCKET_NAME`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, and `S3_REGION=auto` (or pass `s3Config` from IVIAI Studio).
+   - **Cloudflare R2 (Serverless large-file offload):** configure `S3_ENDPOINT_URL`, `S3_BUCKET_NAME`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, and `S3_REGION=auto` (or pass `s3Config` from IVIai Studio).
 
 ## Deploy as RunPod Serverless
 
@@ -55,4 +55,4 @@ pytest -v
 
 ## License
 
-Licensed under the [Apache License, Version 2.0](LICENSE) (`© 2026 Marcos C. Monteiro / IVIAI Studio`). See [NOTICE](NOTICE) for third-party ComfyUI custom node attributions.
+Licensed under the [Apache License, Version 2.0](LICENSE) (`© 2026 Marcos C. Monteiro / IVIai Studio`). See [NOTICE](NOTICE) for third-party ComfyUI custom node attributions.
