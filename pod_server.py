@@ -85,7 +85,7 @@ def _prune_pod_files() -> None:
         pass
 
 
-def _format_status(rec: dict[str, Any]) -> dict[str, Any]:
+def _format_status(rec: dict[str, Any], *, lite: bool = False) -> dict[str, Any]:
     now = time.time()
     created = rec["created_at"]
     started = rec["started_at"]
@@ -108,7 +108,13 @@ def _format_status(rec: dict[str, Any]) -> dict[str, Any]:
         "executionTime": max(0, exec_ms),
     }
     if rec.get("progress") is not None:
-        payload["progress"] = rec["progress"]
+        prog = rec["progress"]
+        if lite and isinstance(prog, dict) and isinstance(prog.get("preview"), dict) and "b64" in prog["preview"]:
+            prog = dict(prog)
+            prev = dict(prog["preview"])
+            prev["b64"] = None
+            prog["preview"] = prev
+        payload["progress"] = prog
     if rec.get("completed_iso"):
         payload["completedTime"] = rec["completed_iso"]
     if rec.get("output") is not None:
@@ -323,7 +329,8 @@ async def handle_status(request: web.Request) -> web.Response:
     rec = _JOBS.get(job_id)
     if rec is None:
         return web.json_response({"error": f"Job {job_id} not found"}, status=404)
-    return web.json_response(_format_status(rec))
+    lite = request.query.get("lite", "").strip().lower() in ("1", "true", "yes")
+    return web.json_response(_format_status(rec, lite=lite))
 
 
 async def handle_cancel(request: web.Request) -> web.Response:

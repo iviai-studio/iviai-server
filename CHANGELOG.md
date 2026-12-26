@@ -5,6 +5,7 @@ All notable changes to `runpod-forgehub` are documented in this file.
 ## [Unreleased]
 
 ### Fixed
+- **Lite Pod `/status` Mode (`pod_server.py`, `tests/test_progress_telemetry.py`)** — added `?lite=1` support on `GET /status/{job_id}` (`_format_status(..., lite=True)`) to omit inline `progress.preview.b64` when SSE `/events/{job_id}` is already streaming previews, reducing proxy payload size and keep-alive stalls without mutating stored job state.
 - **Per-Job Live Preview Bypass (`handler.py`, `tests/test_live_preview.py`)** — fixed `handler()` and `_inject_live_preview()` to honor both `live_preview=False` and `{"enabled": False}` without injecting `ModelPreviewOverrideKJ` or creating `_PreviewReporter`, and updated `_queue_and_wait()` to pass `extra_data={"preview_method": "none"}` to ComfyUI `/prompt` when preview is disabled (suppressing ComfyUI's `--preview-method taesd` boot default for that job while keeping it active for subsequent jobs).
 
 ### Changed

@@ -92,3 +92,37 @@ def test_pod_server_sse_events_route(monkeypatch):
             assert '"progress_pct": 100' in text
 
     asyncio.run(_run())
+
+
+def test_pod_server_status_lite_omits_inline_preview_b64():
+    import pod_server
+
+    rec = {
+        "id": "job-lite",
+        "status": "IN_PROGRESS",
+        "created_at": 100.0,
+        "started_at": 100.0,
+        "completed_at": None,
+        "completed_iso": None,
+        "output": None,
+        "error": None,
+        "progress": {
+            "stage": "sampling",
+            "step": 5,
+            "total_steps": 10,
+            "preview": {
+                "seq": 3,
+                "media_type": "image",
+                "mime_type": "image/jpeg",
+                "b64": "AAAA" * 1000,
+                "url": None,
+            },
+        },
+    }
+    full = pod_server._format_status(rec, lite=False)
+    lite = pod_server._format_status(rec, lite=True)
+    assert full["progress"]["preview"]["b64"] == "AAAA" * 1000
+    assert lite["progress"]["preview"]["b64"] is None
+    assert lite["progress"]["preview"]["seq"] == 3
+    # Original rec must remain unmutated
+    assert rec["progress"]["preview"]["b64"] == "AAAA" * 1000

@@ -170,3 +170,11 @@
   1. Skip `_inject_live_preview()` and set `_PREVIEW_CTX = None` whenever `inputs["live_preview"]` is `False` or `{"enabled": False}`, normalizing `_LIVE_PREVIEW_CFG_CTX` to `{"enabled": False}`.
   2. In `_queue_and_wait()`, include `"extra_data": {"preview_method": "none"}` in the `POST /prompt` payload when preview is disabled; ComfyUI `v0.49.3` (`PromptExecutor.execute_async`) applies `set_preview_method("none")` for that prompt and automatically restores `default_preview_method` (`"taesd"`) on subsequent prompts that omit `extra_data.preview_method`.
 - **Consequences:** Zero GPU/CPU preview overhead when Live Preview is disabled, with full isolation between consecutive jobs and zero impact on existing `/prompt` payloads when preview is enabled.
+
+## ADR-020: Optional Lite Pod `/status?lite=1` Mode to Avoid Redundant Inline Preview Payloads
+
+- **Date:** 2026-12-25
+- **Status:** Accepted
+- **Context:** When clients stream live previews via Pod SSE (`GET /events/{job_id}`), polling `GET /status/{job_id}` redundantly re-transmitted up to ~680 KB of inline `progress.preview.b64` on every poll, increasing proxy bandwidth and triggering stalled keep-alive sockets under `*.proxy.runpod.net`.
+- **Decision:** Add an optional `?lite=1` query parameter to `GET /status/{job_id}` (`_format_status(rec, lite=True)`) that strips `progress.preview.b64` from a shallow copy while preserving `seq`, `step`, `media_type`, and authoritative `delayTime`/`executionTime`. Default `GET /status/{job_id}` behavior remains unchanged for backward compatibility.
+- **Consequences:** Keeps Pod status polling lightweight alongside active SSE streams with zero breaking changes for older clients or pods.
