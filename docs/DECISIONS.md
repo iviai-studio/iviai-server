@@ -178,3 +178,13 @@
 - **Context:** When clients stream live previews via Pod SSE (`GET /events/{job_id}`), polling `GET /status/{job_id}` redundantly re-transmitted up to ~680 KB of inline `progress.preview.b64` on every poll, increasing proxy bandwidth and triggering stalled keep-alive sockets under `*.proxy.runpod.net`.
 - **Decision:** Add an optional `?lite=1` query parameter to `GET /status/{job_id}` (`_format_status(rec, lite=True)`) that strips `progress.preview.b64` from a shallow copy while preserving `seq`, `step`, `media_type`, and authoritative `delayTime`/`executionTime`. Default `GET /status/{job_id}` behavior remains unchanged for backward compatibility.
 - **Consequences:** Keeps Pod status polling lightweight alongside active SSE streams with zero breaking changes for older clients or pods.
+
+## ADR-021: Pod 512 KB `/files` Output Offload & Lean SSE `event: done` Payloads
+
+- **Date:** 2026-12-26
+- **Status:** Accepted
+- **Context:** On Pods, outputs under the Serverless `10 MB` `INLINE_MAX` threshold (such as ~4–9 MB MP4 videos) were still base64-encoded inline into `job["output"]` and also emitted inside Pod SSE `event: done` frames (~7.9–8.3 MB single SSE `data:` lines). Multi-megabyte JSON and SSE lines strained `*.proxy.runpod.net` keep-alive connections and risked exceeding client SSE line-buffer thresholds, even though Pods already serve authenticated binary downloads directly via `/files/{job_id}/{filename}?token=...`.
+- **Decision:**
+  1. Introduce `POD_INLINE_MAX` (`512 KB`, configurable via `POD_INLINE_MAX_BYTES`) in `handler.py` (`_emit_file`) so Pod outputs larger than `512 KB` offload to signed `/files/{job_id}/{filename}?token=...` binary URLs, while preserving the `10 MB` `INLINE_MAX` threshold for Serverless endpoints.
+  2. Add `include_output: bool = True` to `_format_status()` in `pod_server.py` and pass `lite=True, include_output=False` on all Pod SSE `event: done` emissions (`_execute_job`, `handle_cancel`, `handle_events`), keeping `GET /status/{job_id}` and `POST /runsync` responses unchanged with `output` included.
+- **Consequences:** Pod SSE `event: done` frames stay ~180 bytes regardless of output size, multi-MB Pod videos stream as clean binary HTTP downloads via `/files/`, and Serverless inline behavior remains untouched.

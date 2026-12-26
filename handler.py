@@ -38,6 +38,7 @@ MODEL_PROFILES = os.environ.get("MODEL_PROFILES", "core,mmh3")
 
 # Output delivery: base64 inline under these limits, S3/Pod offload above them.
 INLINE_MAX = int(os.environ.get("OUTPUT_INLINE_MAX_MB", "10")) * 1024 * 1024
+POD_INLINE_MAX = int(os.environ.get("POD_INLINE_MAX_BYTES", str(512 * 1024)))
 INLINE_BUDGET = int(os.environ.get("OUTPUT_INLINE_BUDGET_MB", "15")) * 1024 * 1024
 S3_PREFIX = os.environ.get("S3_OUTPUT_PREFIX", "outputs")
 
@@ -1322,7 +1323,8 @@ def _emit_file(filename: str, data: bytes, job: dict[str, Any], inline_used: lis
     pod_url = job.get("_pod_public_url")
     pod_sign = job.get("_pod_sign_fn")
     force_pod_url = os.environ.get("POD_FORCE_URL_OUTPUTS", "").lower() == "true"
-    if (oversized or force_pod_url) and pod_dir and pod_url and callable(pod_sign):
+    pod_oversized = oversized or len(data) > POD_INLINE_MAX
+    if (pod_oversized or force_pod_url) and pod_dir and pod_url and callable(pod_sign):
         try:
             job_id = str(job.get("id", "job"))
             safe_name = Path(filename).name

@@ -126,3 +126,23 @@ def test_pod_server_status_lite_omits_inline_preview_b64():
     assert lite["progress"]["preview"]["seq"] == 3
     # Original rec must remain unmutated
     assert rec["progress"]["preview"]["b64"] == "AAAA" * 1000
+
+    rec_done = {**rec, "status": "COMPLETED", "completed_at": 110.0, "output": {"outputs": [{"filename": "v.mp4", "b64": "BBBB" * 1000}]}}
+    sse_done = pod_server._format_status(rec_done, lite=True, include_output=False)
+    assert "output" not in sse_done
+    assert "output" in pod_server._format_status(rec_done, lite=True, include_output=True)
+
+
+def test_pod_emit_file_offloads_videos_over_512kb_to_pod_url(tmp_path):
+    job = {
+        "id": "job-pod-vid",
+        "_pod_files_dir": str(tmp_path),
+        "_pod_public_url": "https://pod-8000.proxy.runpod.net",
+        "_pod_sign_fn": lambda jid, fname: f"tok_{jid}_{fname}",
+    }
+    # 1 MB video (over 512 KB POD_INLINE_MAX, under 10 MB Serverless INLINE_MAX)
+    vid_bytes = b"\x00\x00\x00\x18ftypmp42" + b"v" * (1024 * 1024)
+    emitted = worker._emit_file("clip.mp4", vid_bytes, job, [0])
+    assert "url" in emitted and "b64" not in emitted
+    assert emitted["url"].startswith("https://pod-8000.proxy.runpod.net/files/job-pod-vid/clip.mp4?token=")
+    assert (tmp_path / "job-pod-vid" / "clip.mp4").read_bytes() == vid_bytes

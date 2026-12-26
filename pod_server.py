@@ -85,7 +85,7 @@ def _prune_pod_files() -> None:
         pass
 
 
-def _format_status(rec: dict[str, Any], *, lite: bool = False) -> dict[str, Any]:
+def _format_status(rec: dict[str, Any], *, lite: bool = False, include_output: bool = True) -> dict[str, Any]:
     now = time.time()
     created = rec["created_at"]
     started = rec["started_at"]
@@ -117,7 +117,7 @@ def _format_status(rec: dict[str, Any], *, lite: bool = False) -> dict[str, Any]
         payload["progress"] = prog
     if rec.get("completed_iso"):
         payload["completedTime"] = rec["completed_iso"]
-    if rec.get("output") is not None:
+    if include_output and rec.get("output") is not None:
         payload["output"] = rec["output"]
     if rec.get("error"):
         payload["error"] = rec["error"]
@@ -189,7 +189,7 @@ async def _execute_job(rec: dict[str, Any]) -> None:
         rec["task"] = None
         rec["completed_at"] = time.time()
         rec["completed_iso"] = _now_iso()
-        _notify_subscribers(rec, "done", _format_status(rec))
+        _notify_subscribers(rec, "done", _format_status(rec, lite=True, include_output=False))
         _cleanup_pod_previews(rec["id"])
         rec["done"].set()
         _prune_jobs()
@@ -354,7 +354,7 @@ async def handle_cancel(request: web.Request) -> web.Response:
         runner = rec.get("runner_task") or rec.get("task")
         if runner and not runner.done():
             runner.cancel()
-        _notify_subscribers(rec, "done", _format_status(rec))
+        _notify_subscribers(rec, "done", _format_status(rec, lite=True, include_output=False))
         _cleanup_pod_previews(job_id)
         rec["done"].set()
 
@@ -384,7 +384,7 @@ async def handle_events(request: web.Request) -> web.StreamResponse:
         if rec.get("progress") is not None:
             await resp.write(f"event: progress\ndata: {_json.dumps(rec['progress'])}\n\n".encode())
         if rec["status"] in TERMINAL_STATES:
-            await resp.write(f"event: done\ndata: {_json.dumps(_format_status(rec))}\n\n".encode())
+            await resp.write(f"event: done\ndata: {_json.dumps(_format_status(rec, lite=True, include_output=False))}\n\n".encode())
             return resp
 
         while True:
@@ -396,7 +396,7 @@ async def handle_events(request: web.Request) -> web.StreamResponse:
             except asyncio.TimeoutError:
                 await resp.write(b": ping\n\n")
                 if rec["status"] in TERMINAL_STATES:
-                    await resp.write(f"event: done\ndata: {_json.dumps(_format_status(rec))}\n\n".encode())
+                    await resp.write(f"event: done\ndata: {_json.dumps(_format_status(rec, lite=True, include_output=False))}\n\n".encode())
                     break
     except (ConnectionResetError, asyncio.CancelledError):
         pass
