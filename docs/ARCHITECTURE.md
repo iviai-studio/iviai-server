@@ -35,6 +35,7 @@ flowchart TD
 
 - `serverless-entrypoint.sh` auto-detects **Serverless** (`RUNPOD_ENDPOINT_ID` set) vs **Pod** (`RUNPOD_POD_ID` set without `RUNPOD_ENDPOINT_ID`), or honors explicit `RUN_MODE=pod|serverless`.
 - In **Pod** mode, ComfyUI runs from `/opt/comfyui-baked` on local container disk (avoiding FUSE import hangs) while reading models from `/workspace/models`, exposing ComfyUI UI on port `8188` and the RunPod-compatible V2 API on port `8000`.
+- **Pod Auth & Subprocess Secret Isolation:** `pod_server.py` reads `POD_API_KEY` strictly from `os.environ.get("POD_API_KEY")` with no fallback to `RUNPOD_API_KEY`. In `handler.py`, `_boot_comfy()` sanitizes ComfyUI's child process via `_comfy_subprocess_env()` (stripping `POD_API_KEY`, `RUNPOD_API_KEY`, and `S3_*` credentials while preserving `HF_TOKEN`), and `redact_secrets()` masks `iviai_pod_*` tokens and `S3_ACCESS_SECRET` in logs.
 
 ## Modular Model Profiles
 

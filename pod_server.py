@@ -24,7 +24,7 @@ import handler as worker
 
 POD_HOST = os.environ.get("POD_API_HOST", "0.0.0.0")
 POD_PORT = int(os.environ.get("POD_API_PORT", "8000"))
-POD_API_KEY = (os.environ.get("POD_API_KEY") or os.environ.get("RUNPOD_API_KEY") or "").strip()
+POD_API_KEY = (os.environ.get("POD_API_KEY") or "").strip()
 POD_PUBLIC_URL = os.environ.get("POD_PUBLIC_URL", "").strip().rstrip("/")
 POD_MAX_BODY_MB = int(os.environ.get("POD_MAX_BODY_MB", "256"))
 POD_FILES_DIR = Path(os.environ.get("POD_FILES_DIR") or "/tmp/pod_outputs")
@@ -637,8 +637,14 @@ def create_app() -> web.Application:
 def main() -> None:
     if not POD_API_KEY:
         print(
-            "[pod_server] WARNING: POD_API_KEY / RUNPOD_API_KEY is empty — "
+            "[pod_server] WARNING: POD_API_KEY is empty — "
             "API endpoints are unauthenticated! Set POD_API_KEY in Pod env vars.",
+            flush=True,
+        )
+    elif POD_API_KEY.startswith("rpa_"):
+        print(
+            "[pod_server] WARNING: POD_API_KEY looks like a RunPod account API key (rpa_*) — "
+            "use a dedicated per-Pod token instead.",
             flush=True,
         )
     print(

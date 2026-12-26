@@ -4,6 +4,9 @@ All notable changes to `runpod-forgehub` are documented in this file.
 
 ## [Unreleased]
 
+### Security
+- **Pod `POD_API_KEY` Isolation & ComfyUI Subprocess Secret Stripping (`pod_server.py`, `handler.py`, `tests/test_pod_auth_hardening.py`)** — removed the `RUNPOD_API_KEY` fallback in `pod_server.py` so `POD_API_KEY` reads strictly from `os.environ.get("POD_API_KEY")` (logging a startup warning if `POD_API_KEY` starts with `rpa_`); added `_comfy_subprocess_env()` in `handler.py` to strip `POD_API_KEY`, `RUNPOD_API_KEY`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `S3_ACCESS_ID`, and `S3_ACCESS_SECRET` from ComfyUI's `subprocess.Popen` environment in `_boot_comfy()` (preserving `HF_TOKEN`), and updated `redact_secrets()` to mask `iviai_pod_*` tokens and `S3_ACCESS_SECRET`.
+
 ### Fixed
 - **Pod 512 KB Output Offload & Lean SSE `done` Frames (`handler.py`, `pod_server.py`, `tests/test_progress_telemetry.py`)** — added `POD_INLINE_MAX` (`512 KB`, configurable via `POD_INLINE_MAX_BYTES`, preserving `10 MB` `INLINE_MAX` for Serverless) in `_emit_file()` so Pod outputs larger than 512 KB (such as 4–9 MB MP4 videos) offload to signed `/files/{job_id}/{filename}?token=...` binary URLs instead of bloating `/status` JSON with base64; added `include_output: bool = True` to `_format_status()` and passed `lite=True, include_output=False` on SSE `event: done` frames so SSE delivers lightweight ~180-byte completion notifications while `GET /status/{job_id}` and `POST /runsync` continue to return `output`.
 - **Lite Pod `/status` Mode (`pod_server.py`, `tests/test_progress_telemetry.py`)** — added `?lite=1` support on `GET /status/{job_id}` (`_format_status(..., lite=True)`) to omit inline `progress.preview.b64` when SSE `/events/{job_id}` is already streaming previews, reducing proxy payload size and keep-alive stalls without mutating stored job state.

@@ -106,8 +106,24 @@ def interrupt_comfy(timeout: int = 5) -> bool:
         return False
 
 
-_SECRET_ENV_KEYS = ("HF_TOKEN", "RUNPOD_API_KEY", "POD_API_KEY", "S3_SECRET_ACCESS_KEY")
-_TOKEN_RE = re.compile(r"\b(rpa_[A-Za-z0-9_-]+|hf_[A-Za-z0-9_-]+)\b|Bearer\s+[^\s\"']+")
+_SECRET_ENV_KEYS = ("HF_TOKEN", "RUNPOD_API_KEY", "POD_API_KEY", "S3_SECRET_ACCESS_KEY", "S3_ACCESS_SECRET")
+_COMFY_STRIPPED_ENV_KEYS = frozenset({
+    "POD_API_KEY",
+    "RUNPOD_API_KEY",
+    "S3_ACCESS_KEY_ID",
+    "S3_SECRET_ACCESS_KEY",
+    "S3_ACCESS_ID",
+    "S3_ACCESS_SECRET",
+})
+_TOKEN_RE = re.compile(
+    r"\b(rpa_[A-Za-z0-9_-]+|hf_[A-Za-z0-9_-]+|iviai_pod_[A-Za-z0-9_-]+)\b|Bearer\s+[^\s\"']+"
+)
+
+
+def _comfy_subprocess_env(base_env: dict[str, str] | None = None) -> dict[str, str]:
+    """Return a sanitized env dict for ComfyUI without Pod/RunPod/S3 credentials."""
+    src = os.environ if base_env is None else base_env
+    return {k: v for k, v in src.items() if k not in _COMFY_STRIPPED_ENV_KEYS}
 
 
 def redact_secrets(text: str) -> str:
@@ -159,7 +175,13 @@ def _boot_comfy():
         "--preview-method", os.environ.get("COMFYUI_PREVIEW_METHOD", "taesd"),
     ] + os.environ.get("COMFYUI_EXTRA_ARGS", "").split()
     comfy_log = open(COMFY_LOG_PATH, "ab", buffering=0)
-    proc = subprocess.Popen(cmd, cwd=COMFY_DIR, stdout=comfy_log, stderr=subprocess.STDOUT)
+    proc = subprocess.Popen(
+        cmd,
+        cwd=COMFY_DIR,
+        env=_comfy_subprocess_env(),
+        stdout=comfy_log,
+        stderr=subprocess.STDOUT,
+    )
     deadline = time.time() + 600
     while time.time() < deadline:
         if proc.poll() is not None:
