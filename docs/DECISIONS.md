@@ -195,3 +195,13 @@
 - **Context:** Direct ComfyUI `DynamicVRAM` / `comfy-aimdo` execution over RunPod Global Volumes (`fuse.geesefs`) deadlocks during `0/8 [Model Initializing ...]`.
 - **Decision:** Add `stage_global_models.py` (`GLOBAL_STAGE_LOCAL=true`) to copy manifest-filtered `MODEL_PROFILES` from `GLOBAL_VOL_ROOT/models` to `LOCAL_MODELS_DIR` (`/opt/local-models`) using 8-worker 64 MB `os.pread`/`os.pwrite` slices before ComfyUI starts.
 - **Consequences:** Achieves ~205–339 MB/s staging throughput and full local NVMe POSIX performance for ComfyUI without FUSE deadlocks.
+
+
+## ADR-013: Revert `Qwen3.8-27B-Heretic-RVN-Q4_K_M.gguf` to `Qwen3.5-9B-Heretic-Forge` & Align ForgePack/TagForge (2026-12-27)
+- **Status:** Accepted (supersedes ADR-012)
+- **Context:** `Qwen3.8-27B-Heretic-RVN-Q4_K_M.gguf` caused compatibility and latency/VRAM issues in IVIai Studio workflows, which are heavily tuned for Huchukato's `Qwen3.5-9B-Heretic-Forge` (wildcard syntax `{a|b}`, strict JSON `response_format` for Director). Upstream `ComfyUI-QwenVL-Mod` now registers `Qwen3.5-9B-Heretic-Forge-GGUF` natively in `gguf_models.json`.
+- **Decision:**
+  1. Revert `manifests/core.txt` to `LLM/GGUF/qwen35-9b-heretic-forge-Q6_K.gguf` and `LLM/GGUF/mmproj-BF16.gguf` from `huchukato/qwen35-9b-heretic-forge-GGUF`.
+  2. Deprecate `Qwen3.8-27B-Heretic-RVN-Q4_K_M.gguf`, `mmproj-Qwen3.8-27B-BF16.gguf`, and `vae/taeltx2_3.safetensors` in `models-deprecated.txt` (and remove `mmproj-BF16.gguf` from deprecated).
+  3. Move `taeltx2_3.safetensors` to `vae_approx/` in `manifests/ltx25.txt`.
+  4. Pin `ComfyUI-QwenVL-Mod` to `37fe39a44bed789d0ea8c497a2ec69400c0e9fc3`, update `ComfyUI-TagForge` to `v2.5.9`, add `ComfyUI-ForgePack` (`3e716f1869a75c3035b0d460a581e79a28eebfba`), and remove `patch_qwenvl_gguf_models.py` from `Dockerfile` and `serverless-entrypoint.sh`.

@@ -62,9 +62,6 @@ rm -f "$PREP_DONE" "$PREP_STATUS"
     if [ -f "$COMFYUI_DIR/custom_nodes/ComfyUI-Upscaler-TensorRT-Auto/utilities.py" ]; then
         python3 /opt/serverless/patch_upscaler_aspect.py "$COMFYUI_DIR/custom_nodes/ComfyUI-Upscaler-TensorRT-Auto/utilities.py" || true
     fi
-    if [ -f "$COMFYUI_DIR/custom_nodes/ComfyUI-QwenVL-Mod/gguf_models.json" ]; then
-        python3 /opt/serverless/patch_qwenvl_gguf_models.py "$COMFYUI_DIR/custom_nodes/ComfyUI-QwenVL-Mod/gguf_models.json" || true
-    fi
 
     MODELS_BASE_PATH="${VOL_ROOT}/models"
     if _is_truthy "$GLOBAL_STAGE_LOCAL" && [ -d "$GLOBAL_VOL_ROOT" ]; then

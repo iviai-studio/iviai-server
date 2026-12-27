@@ -20,10 +20,11 @@ RUN echo "nodes bust: ${NODES_BUST}" && dl() { \
     cd /opt/comfyui-baked/custom_nodes && \
     dl Kosinkadink ComfyUI-VideoHelperSuite 079c7abc852394afeec2f516696b13372e23fb35 ComfyUI-VideoHelperSuite && \
     dl yolain ComfyUI-Easy-Use f552f400d00bd4d5f9b87fde72ec5759a7626a10 ComfyUI-Easy-Use && \
-    dl huchukato ComfyUI-QwenVL-Mod 1062274f3278b093c8916b76b53331931ee92966 ComfyUI-QwenVL-Mod && \
+    dl huchukato ComfyUI-QwenVL-Mod 37fe39a44bed789d0ea8c497a2ec69400c0e9fc3 ComfyUI-QwenVL-Mod && \
+    dl huchukato ComfyUI-ForgePack 3e716f1869a75c3035b0d460a581e79a28eebfba ComfyUI-ForgePack && \
     dl huchukato ComfyUI-RIFE-TensorRT-Auto 613508ec49689b7075bccbeb39dbb816478cefd6 ComfyUI-RIFE-TensorRT-Auto && \
     dl huchukato ComfyUI-Upscaler-TensorRT-Auto 7cb04186a7e06333f49e6227f4af584a386ac9fd ComfyUI-Upscaler-TensorRT-Auto && \
-    dl huchukato ComfyUI-TagForge v2.3.0 ComfyUI-TagForge && \
+    dl huchukato ComfyUI-TagForge v2.5.9 ComfyUI-TagForge && \
     dl huchukato ComfyUI-PerfectVideoResolution f687a3bda12a905fab313e08152d57e04f60c8c6 ComfyUI-PerfectVideoResolution && \
     dl huchukato ComfyUI-MiniMaxH3-Director-Enhanced cb9ecf29698b86ff5515d0dcf39878941c42c2b5 ComfyUI-MiniMaxH3-Director-Enhanced && \
     dl huchukato ComfyUI-LTX-Director-Enhanced 054dfbf74f33b6d89e8a391009eb8489fdb3848d ComfyUI-LTX-Director-Enhanced && \
@@ -78,15 +79,13 @@ COPY handler.py /opt/serverless/handler.py
 COPY pod_server.py /opt/serverless/pod_server.py
 COPY stage_global_models.py /opt/serverless/stage_global_models.py
 COPY patch_upscaler_aspect.py /opt/serverless/patch_upscaler_aspect.py
-COPY patch_qwenvl_gguf_models.py /opt/serverless/patch_qwenvl_gguf_models.py
 COPY serverless-entrypoint.sh /opt/serverless/entrypoint.sh
 COPY update-models.sh /opt/serverless/update-models.sh
 COPY manifests /opt/serverless/manifests
 COPY models-deprecated.txt /opt/serverless/models-deprecated.txt
-RUN sed -i 's/\r$//' /opt/serverless/entrypoint.sh /opt/serverless/update-models.sh /opt/serverless/patch_upscaler_aspect.py /opt/serverless/patch_qwenvl_gguf_models.py /opt/serverless/manifests/*.txt /opt/serverless/models-deprecated.txt && \
+RUN sed -i 's/\r$//' /opt/serverless/entrypoint.sh /opt/serverless/update-models.sh /opt/serverless/patch_upscaler_aspect.py /opt/serverless/manifests/*.txt /opt/serverless/models-deprecated.txt && \
     chmod +x /opt/serverless/entrypoint.sh /opt/serverless/update-models.sh && \
-    python3 /opt/serverless/patch_upscaler_aspect.py /opt/comfyui-baked/custom_nodes/ComfyUI-Upscaler-TensorRT-Auto/utilities.py && \
-    python3 /opt/serverless/patch_qwenvl_gguf_models.py /opt/comfyui-baked/custom_nodes/ComfyUI-QwenVL-Mod/gguf_models.json
+    python3 /opt/serverless/patch_upscaler_aspect.py /opt/comfyui-baked/custom_nodes/ComfyUI-Upscaler-TensorRT-Auto/utilities.py
 
 ARG MODEL_PROFILES="core,mmh3"
 
