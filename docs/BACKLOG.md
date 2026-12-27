@@ -18,3 +18,5 @@
   3. Validate on a GPU Pod across 4 workflows: `MiniMaxH3-Turbo-FL2VA`/`R2VA` (`comfy-kitchen` `NVFP4`/`INT8 ConvRot` + `sageattention`/Triton + audio), `LTX25-I2VA-T2VA` (audio via PyAV without `torchaudio`), `QwenVL_Unified` (`Qwen3.8-27B` GGUF) + `RIFE-TensorRT-Auto`, and `pimpmypony` with `Impact-Pack` (SAM/Ultralytics).
   4. Defer `PyTorch 2.16.0+` (`cu132`) until RunPod GPU pools broadly support driver `>= 13.2` and all custom nodes drop removed `torch.jit` APIs.
 - **RunPod Serverless Endpoint port hygiene:** Ensure HTTP/TCP port exposure fields are left empty on RunPod Serverless Endpoint configs (ports `8188`/`8000` are only required in Pod mode) to avoid host port bind loops (`failed to bind host port ...: address already in use`) on shared RunPod hosts.
+
+- **Report `LOCAL_MODELS_DIR` telemetry in `health_payload()` (`handler.py`):** When `GLOBAL_STAGE_LOCAL=true`, report `LOCAL_MODELS_DIR` mount/free-space stats in `system_telemetry()` / `health_payload()` instead of `VOL_ROOT` (`/workspace`).

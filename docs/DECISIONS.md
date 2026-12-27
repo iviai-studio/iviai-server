@@ -188,3 +188,10 @@
   1. Introduce `POD_INLINE_MAX` (`512 KB`, configurable via `POD_INLINE_MAX_BYTES`) in `handler.py` (`_emit_file`) so Pod outputs larger than `512 KB` offload to signed `/files/{job_id}/{filename}?token=...` binary URLs, while preserving the `10 MB` `INLINE_MAX` threshold for Serverless endpoints.
   2. Add `include_output: bool = True` to `_format_status()` in `pod_server.py` and pass `lite=True, include_output=False` on all Pod SSE `event: done` emissions (`_execute_job`, `handle_cancel`, `handle_events`), keeping `GET /status/{job_id}` and `POST /runsync` responses unchanged with `output` included.
 - **Consequences:** Pod SSE `event: done` frames stay ~180 bytes regardless of output size, multi-MB Pod videos stream as clean binary HTTP downloads via `/files/`, and Serverless inline behavior remains untouched.
+
+
+## ADR-022: Parallel Chunked Staging for RunPod Global Volumes
+- **Status:** Accepted (2026-12-27)
+- **Context:** Direct ComfyUI `DynamicVRAM` / `comfy-aimdo` execution over RunPod Global Volumes (`fuse.geesefs`) deadlocks during `0/8 [Model Initializing ...]`.
+- **Decision:** Add `stage_global_models.py` (`GLOBAL_STAGE_LOCAL=true`) to copy manifest-filtered `MODEL_PROFILES` from `GLOBAL_VOL_ROOT/models` to `LOCAL_MODELS_DIR` (`/opt/local-models`) using 8-worker 64 MB `os.pread`/`os.pwrite` slices before ComfyUI starts.
+- **Consequences:** Achieves ~205–339 MB/s staging throughput and full local NVMe POSIX performance for ComfyUI without FUSE deadlocks.

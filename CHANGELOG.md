@@ -4,6 +4,10 @@ All notable changes to `runpod-forgehub` are documented in this file.
 
 ## [Unreleased]
 
+### Added
+- **Parallel Chunked Global Volume → Local NVMe Staging (`stage_global_models.py`, `serverless-entrypoint.sh`, `Dockerfile`, `tests/test_stage_global_models.py`)** — added `stage_global_models.py` using `ThreadPoolExecutor` (`STAGE_WORKERS=8`, 64 MB `os.pread`/`os.pwrite` slices in 8 MB chunks, atomic `.tmp` → `os.replace`) to stage `MODEL_PROFILES` from `GLOBAL_VOL_ROOT/models` (`/mnt/global-volume`) to `LOCAL_MODELS_DIR` (`/opt/local-models`) when `GLOBAL_STAGE_LOCAL=true`, emitting `PREP_STATUS` JSON telemetry and `[IVIAI_EVENT]` lines; updated `serverless-entrypoint.sh` to point `extra_model_paths.yaml` and `tensorrt`/`onnx` symlinks at `LOCAL_MODELS_DIR`.
+- **Qwen Image 2.1 TAESD Live Preview Decoder (`manifests/qwen21.txt`)** — added `vae_approx/taeqi2_1_decoder.safetensors` (`madebyollin/taeqi2_1`) and synced manifest storage estimates (`17.72 GiB / 19.02 GB`, 5 files).
+
 ### Security
 - **Pod `POD_API_KEY` Isolation & ComfyUI Subprocess Secret Stripping (`pod_server.py`, `handler.py`, `tests/test_pod_auth_hardening.py`)** — removed the `RUNPOD_API_KEY` fallback in `pod_server.py` so `POD_API_KEY` reads strictly from `os.environ.get("POD_API_KEY")` (logging a startup warning if `POD_API_KEY` starts with `rpa_`); added `_comfy_subprocess_env()` in `handler.py` to strip `POD_API_KEY`, `RUNPOD_API_KEY`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `S3_ACCESS_ID`, and `S3_ACCESS_SECRET` from ComfyUI's `subprocess.Popen` environment in `_boot_comfy()` (preserving `HF_TOKEN`), and updated `redact_secrets()` to mask `iviai_pod_*` tokens and `S3_ACCESS_SECRET`.
 
