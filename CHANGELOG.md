@@ -1,8 +1,10 @@
 # Changelog
 
-All notable changes to `runpod-forgehub` are documented in this file.
+All notable changes to `iviai-server` are documented in this file.
 
 ## [Unreleased]
+
+## [1.5.1] - 2026-12-27
 
 ### Added
 - **Parallel Chunked Global Volume → Local NVMe Staging (`stage_global_models.py`, `serverless-entrypoint.sh`, `Dockerfile`, `tests/test_stage_global_models.py`)** — added `stage_global_models.py` using `ThreadPoolExecutor` (`STAGE_WORKERS=8`, 64 MB `os.pread`/`os.pwrite` slices in 8 MB chunks, atomic `.tmp` → `os.replace`) to stage `MODEL_PROFILES` from `GLOBAL_VOL_ROOT/models` (`/mnt/global-volume`) to `LOCAL_MODELS_DIR` (`/opt/local-models`) when `GLOBAL_STAGE_LOCAL=true`, emitting `PREP_STATUS` JSON telemetry and `[IVIAI_EVENT]` lines; updated `serverless-entrypoint.sh` to point `extra_model_paths.yaml` and `tensorrt`/`onnx` symlinks at `LOCAL_MODELS_DIR`.

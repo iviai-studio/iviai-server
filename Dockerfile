@@ -102,7 +102,7 @@ ENV COMFYUI_DIR="/opt/comfyui-baked" \
 EXPOSE 8188 8000
 
 ARG PROJECT_NAME="iviai-server"
-ARG APP_VERSION="v0.1.0"
+ARG APP_VERSION="v1.5.1"
 ARG BUILD_NUMBER="0"
 
 LABEL org.opencontainers.image.title="${PROJECT_NAME}" \
