@@ -88,6 +88,7 @@ runpod_volume:
   ultralytics_segm: ultralytics/segm
   sams: sams
   upscale_models: upscale_models
+  frame_interpolation: frame_interpolation
 YAML
 
     if ! _is_truthy "$VOLUME_READ_ONLY" && [ -d "$VOL_ROOT" ]; then

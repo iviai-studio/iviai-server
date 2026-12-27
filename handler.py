@@ -838,10 +838,15 @@ def _inject_live_preview(
             kj_inputs["preview_frames"] = int((live_preview_cfg or {}).get("preview_frames") or 240)
         if "preview_fps" in kj_inputs:
             cfg_fps = (live_preview_cfg or {}).get("preview_fps")
+            has_taeltx = (
+                "vae" in kj_inputs
+                or "taeltx" in str(kj_inputs.get("tiny_vae") or "").lower()
+                or "taeltx" in str(kj_inputs.get("taehv_model") or "").lower()
+            )
             if cfg_fps:
                 kj_inputs["preview_fps"] = int(cfg_fps)
             elif "ltx" in prompt_blob:
-                kj_inputs["preview_fps"] = 16 if "vae" in kj_inputs else 3
+                kj_inputs["preview_fps"] = 25 if has_taeltx else 3
             elif "taeh3" in str(kj_inputs.get("tiny_vae") or "").lower() or any(
                 k in prompt_blob for k in ("minimax", "prism", "h3")
             ):

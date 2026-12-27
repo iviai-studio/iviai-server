@@ -29,6 +29,7 @@ SUPPORTED_MODEL_SUBDIRS = {
     "ultralytics/segm",
     "sams",
     "upscale_models",
+    "frame_interpolation",
     "tensorrt",
     "tensorrt/rife",
     "tensorrt/upscaler",

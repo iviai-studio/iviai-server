@@ -7,3 +7,5 @@ LLM/GGUF	Qwen3.5-9B-The-Defiant-Fable-Uncnr-Heretic-NEO-MAX-Q6_K.gguf
 LLM/GGUF	Qwen3.8-27B-Heretic-RVN-Q4_K_M.gguf
 LLM/GGUF	mmproj-Qwen3.8-27B-BF16.gguf
 vae	taeltx2_3.safetensors
+
+vae_approx	taeqi2_1_decoder.safetensors

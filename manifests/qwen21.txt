@@ -1,6 +1,6 @@
 # Qwen Image 2.1 models manifest for runpod-forgehub.
 # Format (tab-separated): <models subdir>	<filename>	<URL>
-# Estimated storage: 17.72 GiB (19.02 GB) — 5 files (verified 2026-12-26)
+# Estimated storage: 17.69 GiB (18.99 GB) — 4 files (verified 2026-12-27)
 #
 # ── DiT: official Comfy-Org INT8 ConvRot ──
 diffusion_models	qwen_image_2.1_turbo_int8_convrot.safetensors	https://huggingface.co/Comfy-Org/Qwen-Image-2.1/resolve/main/diffusion_models/qwen_image_2.1_turbo_int8_convrot.safetensors
@@ -10,5 +10,3 @@ text_encoders	qwen3-vl-8b-heretic-1.3.0-int8convrot.safetensors	https://huggingf
 vae	qwen_image_2.1_vae_bf16.safetensors	https://huggingface.co/Comfy-Org/Qwen-Image-2.1/resolve/main/vae/qwen_image_2.1_vae_bf16.safetensors
 # ── Elusarcas detail-enhancer LoRA ──
 loras	elusarcas-qwen2-1-detailer-v1.safetensors	https://huggingface.co/huchukato/garage/resolve/main/loras/qwen/elusarcas-qwen2-1-detailer-v1.safetensors
-# ── TAESD live preview decoder ──
-vae_approx	taeqi2_1_decoder.safetensors	https://huggingface.co/madebyollin/taeqi2_1/resolve/main/taeqi2_1.safetensors

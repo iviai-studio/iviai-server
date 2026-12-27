@@ -27,8 +27,8 @@ RUN echo "nodes bust: ${NODES_BUST}" && dl() { \
     dl huchukato ComfyUI-TagForge v2.5.9 ComfyUI-TagForge && \
     dl huchukato ComfyUI-PerfectVideoResolution f687a3bda12a905fab313e08152d57e04f60c8c6 ComfyUI-PerfectVideoResolution && \
     dl huchukato ComfyUI-MiniMaxH3-Director-Enhanced cb9ecf29698b86ff5515d0dcf39878941c42c2b5 ComfyUI-MiniMaxH3-Director-Enhanced && \
-    dl huchukato ComfyUI-LTX-Director-Enhanced 054dfbf74f33b6d89e8a391009eb8489fdb3848d ComfyUI-LTX-Director-Enhanced && \
-    dl pixaroma ComfyUI-Pixaroma 9f1c6f0eae109f89b7c2f751fe25e81d5a0ad1db ComfyUI-Pixaroma && \
+    dl huchukato ComfyUI-LTX-Director-Enhanced a4051cb26afa4c804449727dbb28513de7c23fd2 ComfyUI-LTX-Director-Enhanced && \
+    dl pixaroma ComfyUI-Pixaroma f1de92aa856cd050afcae1d8f5693a0c6248134c ComfyUI-Pixaroma && \
     dl kijai ComfyUI-KJNodes 01cec8f4519e35fdbd4f3e40c8e72bcf3fe692db ComfyUI-KJNodes && \
     dl ltdrdata ComfyUI-Impact-Pack 662a650a1242881b6f364bb8c23a34e7fe5686a8 ComfyUI-Impact-Pack && \
     dl ltdrdata ComfyUI-Impact-Subpack b4bf952cde06df01eb3deff27d6dc6a9fc9d464a ComfyUI-Impact-Subpack && \
@@ -70,7 +70,7 @@ RUN bash -c 'cd /opt/comfyui-baked/custom_nodes && for node_dir in */; do \
 # ──────────────────────────────────────────────────────────────────────────────
 # Model dirs (populated on network volume via extra_model_paths.yaml)
 # ──────────────────────────────────────────────────────────────────────────────
-RUN mkdir -p /opt/comfyui-baked/models/{vae,vae_approx,diffusion_models,unet,text_encoders,clip_projections,loras,checkpoints,latent_upscale_models,upscale_models,LLM,clip,clip_vision,ultralytics/bbox,sams}
+RUN mkdir -p /opt/comfyui-baked/models/{vae,vae_approx,diffusion_models,unet,text_encoders,clip_projections,loras,checkpoints,latent_upscale_models,upscale_models,frame_interpolation,LLM,clip,clip_vision,ultralytics/bbox,sams}
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Dual-mode entrypoint (Serverless + Pod) + V2-only handler + Pod API server
