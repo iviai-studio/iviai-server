@@ -133,3 +133,28 @@ def test_redact_secrets_masks_iviai_pod_tokens():
     assert "rpa_xyz987" not in redacted
     assert "secret_tok" not in redacted
     assert redacted.count("***REDACTED***") == 3
+
+
+def test_emit_file_prioritizes_native_pod_offload_over_s3(tmp_path, monkeypatch):
+    def fail_s3(_cfg):
+        raise AssertionError("Pod mode must prioritize native /files offload over S3")
+
+    monkeypatch.setattr(worker, "_s3_client", fail_s3)
+    big_data = b"x" * (worker.INLINE_MAX + 1024)
+    job = {
+        "id": "job_pod_1",
+        "_pod_files_dir": str(tmp_path),
+        "_pod_public_url": "https://pod123-8000.proxy.runpod.net",
+        "_pod_sign_fn": lambda jid, fn: "signed_tok",
+        "s3Config": {
+            "endpointUrl": "https://s3api-eu-ro-1.runpod.io/",
+            "bucketName": "vol_1",
+            "accessId": "user_1",
+            "accessSecret": "rps_secret_1",
+        },
+    }
+    res = worker._emit_file("video.mp4", big_data, job, [0])
+    assert res["filename"] == "video.mp4"
+    assert res["url"] == "https://pod123-8000.proxy.runpod.net/files/job_pod_1/video.mp4?token=signed_tok"
+    assert (tmp_path / "job_pod_1" / "video.mp4").read_bytes() == big_data
+

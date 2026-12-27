@@ -1325,22 +1325,6 @@ def _s3_client(cfg: dict[str, str]):
 
 def _emit_file(filename: str, data: bytes, job: dict[str, Any], inline_used: list[int]) -> dict[str, Any]:
     oversized = len(data) > INLINE_MAX or inline_used[0] + len(data) > INLINE_BUDGET
-    s3c = _s3_cfg(job)
-    if oversized and s3c:
-        try:
-            key = f"{S3_PREFIX}/{job.get('id', 'job')}/{filename}"
-            client = _s3_client(s3c)
-            client.put_object(Bucket=s3c["bucketName"], Key=key, Body=data)
-            url = client.generate_presigned_url(
-                "get_object",
-                Params={"Bucket": s3c["bucketName"], "Key": key},
-                ExpiresIn=int(os.environ.get("S3_URL_TTL_S", "3600")),
-            )
-            print(f"[handler] {filename} -> s3://{s3c['bucketName']}/{key} ({len(data)/1e6:.1f}MB)", flush=True)
-            return {"filename": filename, "url": url}
-        except Exception as exc:
-            print(f"[handler] s3 upload failed for {filename}: {exc} — falling back to pod/inline", flush=True)
-
     pod_dir = job.get("_pod_files_dir")
     pod_url = job.get("_pod_public_url")
     pod_sign = job.get("_pod_sign_fn")
@@ -1358,7 +1342,23 @@ def _emit_file(filename: str, data: bytes, job: dict[str, Any], inline_used: lis
             print(f"[handler] {safe_name} -> pod file ({len(data)/1e6:.1f}MB)", flush=True)
             return {"filename": safe_name, "url": url}
         except Exception as exc:
-            print(f"[handler] pod file offload failed for {filename}: {exc} — falling back to inline", flush=True)
+            print(f"[handler] pod file offload failed for {filename}: {exc} — falling back to s3/inline", flush=True)
+
+    s3c = _s3_cfg(job)
+    if oversized and s3c:
+        try:
+            key = f"{S3_PREFIX}/{job.get('id', 'job')}/{filename}"
+            client = _s3_client(s3c)
+            client.put_object(Bucket=s3c["bucketName"], Key=key, Body=data)
+            url = client.generate_presigned_url(
+                "get_object",
+                Params={"Bucket": s3c["bucketName"], "Key": key},
+                ExpiresIn=int(os.environ.get("S3_URL_TTL_S", "3600")),
+            )
+            print(f"[handler] {filename} -> s3://{s3c['bucketName']}/{key} ({len(data)/1e6:.1f}MB)", flush=True)
+            return {"filename": filename, "url": url}
+        except Exception as exc:
+            print(f"[handler] s3 upload failed for {filename}: {exc} — falling back to inline", flush=True)
     elif oversized and not pod_dir:
         print(f"[handler] {filename}: {len(data)/1e6:.1f}MB over inline limit, no s3Config", flush=True)
 
