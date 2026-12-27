@@ -76,6 +76,7 @@ RUN mkdir -p /opt/comfyui-baked/models/{vae,vae_approx,diffusion_models,unet,tex
 # ──────────────────────────────────────────────────────────────────────────────
 COPY handler.py /opt/serverless/handler.py
 COPY pod_server.py /opt/serverless/pod_server.py
+COPY stage_global_models.py /opt/serverless/stage_global_models.py
 COPY patch_upscaler_aspect.py /opt/serverless/patch_upscaler_aspect.py
 COPY patch_qwenvl_gguf_models.py /opt/serverless/patch_qwenvl_gguf_models.py
 COPY serverless-entrypoint.sh /opt/serverless/entrypoint.sh

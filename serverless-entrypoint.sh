@@ -24,6 +24,12 @@ export VOL_ROOT
 
 VOLUME_READ_ONLY="${VOLUME_READ_ONLY:-true}"
 export VOLUME_READ_ONLY
+GLOBAL_STAGE_LOCAL="${GLOBAL_STAGE_LOCAL:-false}"
+export GLOBAL_STAGE_LOCAL
+GLOBAL_VOL_ROOT="${GLOBAL_VOL_ROOT:-/mnt/global-volume}"
+export GLOBAL_VOL_ROOT
+LOCAL_MODELS_DIR="${LOCAL_MODELS_DIR:-/opt/local-models}"
+export LOCAL_MODELS_DIR
 _is_truthy() {
     case "$(printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]')" in
         1|true|yes|on) return 0 ;;
@@ -35,7 +41,7 @@ COMFYUI_DIR="${COMFYUI_DIR:-/opt/comfyui-baked}"
 export COMFYUI_DIR
 export PATH="${COMFYUI_DIR}/.venv-${VENV_SUFFIX:-cu130}/bin:$PATH"
 
-echo "entrypoint: mode=${MODE} vol_root=${VOL_ROOT} comfy_dir=${COMFYUI_DIR} volume_read_only=${VOLUME_READ_ONLY} profiles=${MODEL_PROFILES:-core,mmh3}"
+echo "entrypoint: mode=${MODE} vol_root=${VOL_ROOT} comfy_dir=${COMFYUI_DIR} volume_read_only=${VOLUME_READ_ONLY} global_stage_local=${GLOBAL_STAGE_LOCAL} profiles=${MODEL_PROFILES:-core,mmh3}"
 
 export PREP_DONE="${PREP_DONE:-/tmp/comfy-prep.done}"
 export PREP_STATUS="${PREP_STATUS:-/tmp/comfy-prep.status.json}"
@@ -60,9 +66,15 @@ rm -f "$PREP_DONE" "$PREP_STATUS"
         python3 /opt/serverless/patch_qwenvl_gguf_models.py "$COMFYUI_DIR/custom_nodes/ComfyUI-QwenVL-Mod/gguf_models.json" || true
     fi
 
+    MODELS_BASE_PATH="${VOL_ROOT}/models"
+    if _is_truthy "$GLOBAL_STAGE_LOCAL" && [ -d "$GLOBAL_VOL_ROOT" ]; then
+        MODELS_BASE_PATH="$LOCAL_MODELS_DIR"
+        mkdir -p "$LOCAL_MODELS_DIR"
+    fi
+
     cat > "$COMFYUI_DIR/extra_model_paths.yaml" << YAML
 runpod_volume:
-  base_path: ${VOL_ROOT}/models
+  base_path: ${MODELS_BASE_PATH}
   checkpoints: checkpoints
   diffusion_models: diffusion_models
   unet: unet
@@ -89,7 +101,9 @@ YAML
         chmod +x "${VOL_ROOT}/update-models.sh" 2>/dev/null || true
     fi
 
-    if _is_truthy "$VOLUME_READ_ONLY"; then
+    if _is_truthy "$GLOBAL_STAGE_LOCAL" && [ -d "$GLOBAL_VOL_ROOT" ]; then
+        python3 /opt/serverless/stage_global_models.py || echo "entrypoint: global model staging failed — jobs may error on missing models" >&2
+    elif _is_truthy "$VOLUME_READ_ONLY"; then
         printf '{"status":"readonly","vol_root":"%s","error":null}\n' "$VOL_ROOT" > "$PREP_STATUS" 2>/dev/null || true
     elif _is_truthy "${VOLUME_AUTOPOPULATE:-false}"; then
         MANIFESTS_DIR=/opt/serverless/manifests /opt/serverless/update-models.sh --missing-only --local --no-install || echo "entrypoint: volume populate failed — jobs may error on missing models" >&2
@@ -97,7 +111,16 @@ YAML
         printf '{"status":"disabled","vol_root":"%s","error":null}\n' "$VOL_ROOT" > "$PREP_STATUS" 2>/dev/null || true
     fi
 
-    if _is_truthy "$VOLUME_READ_ONLY"; then
+    if _is_truthy "$GLOBAL_STAGE_LOCAL" && [ -d "$GLOBAL_VOL_ROOT" ]; then
+        mkdir -p "$COMFYUI_DIR/models/tensorrt" "$COMFYUI_DIR/models/onnx"
+        for sub in tensorrt onnx; do
+            if [ -d "${LOCAL_MODELS_DIR}/$sub" ]; then
+                dest="$COMFYUI_DIR/models/$sub"
+                [ -d "$dest" ] && [ ! -L "$dest" ] && rm -rf "$dest"
+                ln -sfn "${LOCAL_MODELS_DIR}/$sub" "$dest"
+            fi
+        done
+    elif _is_truthy "$VOLUME_READ_ONLY"; then
         mkdir -p "$COMFYUI_DIR/models/tensorrt" "$COMFYUI_DIR/models/onnx"
     elif [ -d "$VOL_ROOT" ]; then
         mkdir -p "${VOL_ROOT}/models/tensorrt" "${VOL_ROOT}/models/onnx" "$COMFYUI_DIR/models"
