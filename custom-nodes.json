@@ -1,0 +1,162 @@
+{
+  "schema_version": 1,
+  "comfyui_ref": "v0.49.3",
+  "nodes": [
+    {
+      "dir": "ComfyUI-VideoHelperSuite",
+      "repo": "Kosinkadink/ComfyUI-VideoHelperSuite",
+      "ref": "079c7abc852394afeec2f516696b13372e23fb35",
+      "layer": "core",
+      "profiles": ["core", "mmh3", "ltx25"],
+      "optional": false
+    },
+    {
+      "dir": "ComfyUI-Easy-Use",
+      "repo": "yolain/ComfyUI-Easy-Use",
+      "ref": "f552f400d00bd4d5f9b87fde72ec5759a7626a10",
+      "layer": "core",
+      "profiles": ["core", "mmh3", "ltx25", "pimpmypony"],
+      "optional": false
+    },
+    {
+      "dir": "ComfyUI-QwenVL-Mod",
+      "repo": "huchukato/ComfyUI-QwenVL-Mod",
+      "ref": "37fe39a44bed789d0ea8c497a2ec69400c0e9fc3",
+      "layer": "core",
+      "profiles": ["core", "mmh3", "ltx25", "qwen21", "krea2"],
+      "optional": true,
+      "needs_llama_cpp": true
+    },
+    {
+      "dir": "ComfyUI-ForgePack",
+      "repo": "huchukato/ComfyUI-ForgePack",
+      "ref": "3e716f1869a75c3035b0d460a581e79a28eebfba",
+      "layer": "core",
+      "profiles": ["core", "ltx25"],
+      "optional": false
+    },
+    {
+      "dir": "ComfyUI-RIFE-TensorRT-Auto",
+      "repo": "huchukato/ComfyUI-RIFE-TensorRT-Auto",
+      "ref": "613508ec49689b7075bccbeb39dbb816478cefd6",
+      "layer": "core",
+      "profiles": ["mmh3"],
+      "optional": true,
+      "needs_tensorrt": true
+    },
+    {
+      "dir": "ComfyUI-Upscaler-TensorRT-Auto",
+      "repo": "huchukato/ComfyUI-Upscaler-TensorRT-Auto",
+      "ref": "7cb04186a7e06333f49e6227f4af584a386ac9fd",
+      "layer": "core",
+      "profiles": ["mmh3"],
+      "optional": true,
+      "needs_tensorrt": true,
+      "post_patch": "patch_upscaler_aspect.py"
+    },
+    {
+      "dir": "ComfyUI-TagForge",
+      "repo": "huchukato/ComfyUI-TagForge",
+      "ref": "v2.5.9",
+      "layer": "core",
+      "profiles": ["core", "mmh3", "qwen21", "krea2", "pimpmypony"],
+      "optional": false
+    },
+    {
+      "dir": "ComfyUI-PerfectVideoResolution",
+      "repo": "huchukato/ComfyUI-PerfectVideoResolution",
+      "ref": "f687a3bda12a905fab313e08152d57e04f60c8c6",
+      "layer": "core",
+      "profiles": ["mmh3", "ltx25"],
+      "optional": false
+    },
+    {
+      "dir": "ComfyUI-MiniMaxH3-Director-Enhanced",
+      "repo": "huchukato/ComfyUI-MiniMaxH3-Director-Enhanced",
+      "ref": "cb9ecf29698b86ff5515d0dcf39878941c42c2b5",
+      "layer": "core",
+      "profiles": ["mmh3"],
+      "optional": false
+    },
+    {
+      "dir": "ComfyUI-LTX-Director-Enhanced",
+      "repo": "huchukato/ComfyUI-LTX-Director-Enhanced",
+      "ref": "a4051cb26afa4c804449727dbb28513de7c23fd2",
+      "layer": "core",
+      "profiles": ["ltx25"],
+      "optional": false
+    },
+    {
+      "dir": "ComfyUI-Pixaroma",
+      "repo": "pixaroma/ComfyUI-Pixaroma",
+      "ref": "f1de92aa856cd050afcae1d8f5693a0c6248134c",
+      "layer": "core",
+      "profiles": ["core", "mmh3", "ltx25", "qwen21", "krea2", "pimpmypony"],
+      "optional": false
+    },
+    {
+      "dir": "ComfyUI-KJNodes",
+      "repo": "kijai/ComfyUI-KJNodes",
+      "ref": "01cec8f4519e35fdbd4f3e40c8e72bcf3fe692db",
+      "layer": "core",
+      "profiles": ["core", "mmh3", "ltx25", "qwen21", "krea2", "pimpmypony"],
+      "optional": false
+    },
+    {
+      "dir": "ComfyUI-Impact-Pack",
+      "repo": "ltdrdata/ComfyUI-Impact-Pack",
+      "ref": "662a650a1242881b6f364bb8c23a34e7fe5686a8",
+      "layer": "core",
+      "profiles": ["pimpmypony"],
+      "optional": false
+    },
+    {
+      "dir": "ComfyUI-Impact-Subpack",
+      "repo": "ltdrdata/ComfyUI-Impact-Subpack",
+      "ref": "b4bf952cde06df01eb3deff27d6dc6a9fc9d464a",
+      "layer": "core",
+      "profiles": ["pimpmypony"],
+      "optional": false
+    },
+    {
+      "dir": "rgthree-comfy",
+      "repo": "rgthree/rgthree-comfy",
+      "ref": "274be266c91a00b99123230ba6b7cba210e48fd5",
+      "layer": "core",
+      "profiles": ["core", "mmh3", "ltx25", "qwen21", "krea2", "pimpmypony"],
+      "optional": false
+    },
+    {
+      "dir": "ComfyUI-HuggingFace",
+      "repo": "huchukato/ComfyUI-HuggingFace",
+      "ref": "406c2bb4312e6b03901c1634b4312eccbf3b5432",
+      "layer": "core",
+      "profiles": ["core"],
+      "optional": true
+    },
+    {
+      "dir": "comfyui-krea2edit",
+      "repo": "lbouaraba/comfyui-krea2edit",
+      "ref": "13ef60f20828949becada815d3cbc371eb5ccaab",
+      "layer": "core",
+      "profiles": ["krea2"],
+      "optional": false
+    },
+    {
+      "dir": "Comfyui_Minimax_h3_latent_Upscaler",
+      "repo": "LBH-123-AI/Comfyui_Minimax_h3_latent_Upscaler",
+      "ref": "f34cadb19f10fee7e36091b690cac39b4eb40573",
+      "layer": "mmh3_twopass",
+      "profiles": ["mmh3"],
+      "optional": false
+    },
+    {
+      "dir": "ComfyUI-FilmGrainLTXV",
+      "repo": "boobkake22/ComfyUI-FilmGrainLTXV",
+      "ref": "93266a0efcf093cbf197f89ff51a2892a0f4cc1b",
+      "layer": "mmh3_twopass",
+      "profiles": ["mmh3"],
+      "optional": false
+    }
+  ]
+}

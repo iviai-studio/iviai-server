@@ -9,11 +9,13 @@ model-specific patching heuristics are intentionally unsupported.
 import asyncio
 import base64
 import copy
+import importlib.util
 import json
 import os
 import re
 import shutil
 import subprocess
+import sys
 import threading
 import time
 import urllib.error
@@ -32,7 +34,11 @@ VOLUME_READ_ONLY = os.environ.get("VOLUME_READ_ONLY", "true").strip().lower() in
 COMFY_LISTEN = os.environ.get("COMFYUI_LISTEN", "127.0.0.1")
 COMFY_PORT = os.environ.get("COMFYUI_PORT", "8188")
 COMFY_URL = f"http://127.0.0.1:{COMFY_PORT}"
-VOL_ROOT = os.environ.get("VOL_ROOT") or ("/runpod-volume" if os.path.isdir("/runpod-volume") else "/workspace")
+VOL_ROOT = os.environ.get("VOL_ROOT") or (
+    "/runpod-volume"
+    if os.path.isdir("/runpod-volume")
+    else ("/content/iviai" if os.path.isdir("/content/iviai") else "/workspace")
+)
 JOB_TIMEOUT_S = int(os.environ.get("JOB_TIMEOUT_S", "1800"))
 MODEL_PROFILES = os.environ.get("MODEL_PROFILES", "core,mmh3")
 
@@ -54,7 +60,20 @@ _OBJECT_INFO_CACHE: dict[str, Any] | None = None
 
 PROFILE_ALIASES: dict[str, tuple[str, ...]] = {
     "qwen-all": ("qwen21", "krea2", "pimpmypony"),
+    "all": ("core", "mmh3", "qwen21", "krea2", "pimpmypony", "ltx25"),
 }
+
+
+def _detect_provider() -> str:
+    """Identify the compute provider hosting this worker (runpod | colab | self_hosted)."""
+    explicit = (os.environ.get("IVIAI_PROVIDER") or "").strip().lower()
+    if explicit:
+        return explicit
+    if os.environ.get("RUNPOD_POD_ID") or os.environ.get("RUNPOD_ENDPOINT_ID"):
+        return "runpod"
+    if os.environ.get("COLAB_RELEASE_TAG") or os.environ.get("COLAB_GPU") or os.path.isdir("/content"):
+        return "colab"
+    return "self_hosted"
 
 
 def active_profiles(profiles_str: str | None = None) -> list[str]:
@@ -160,6 +179,44 @@ def read_log_tail(lines: int = 200) -> list[str]:
         return []
 
 
+def _python_has_module(python_bin: str, module_name: str) -> bool:
+    """Return True if *python_bin* can locate *module_name* without importing it."""
+    if python_bin in ("python3", "python", sys.executable):
+        return importlib.util.find_spec(module_name) is not None
+    try:
+        res = subprocess.run(
+            [python_bin, "-c", f"import importlib.util, sys; sys.exit(0 if importlib.util.find_spec({module_name!r}) else 1)"],
+            capture_output=True,
+            timeout=5,
+        )
+        return res.returncode == 0
+    except Exception:
+        return False
+
+
+def _build_comfy_cmd() -> list[str]:
+    """Build the ComfyUI launch command honoring COMFYUI_PYTHON and COMFYUI_ENABLE_TRITON."""
+    comfy_python = (os.environ.get("COMFYUI_PYTHON") or "").strip() or "python3"
+    triton_mode = os.environ.get("COMFYUI_ENABLE_TRITON", "auto").strip().lower()
+    if triton_mode in ("1", "true", "yes", "on"):
+        enable_triton = True
+    elif triton_mode in ("0", "false", "no", "off"):
+        enable_triton = False
+    else:
+        enable_triton = _python_has_module(comfy_python, "triton")
+
+    cmd = [
+        comfy_python, "main.py",
+        "--listen", COMFY_LISTEN, "--port", str(COMFY_PORT),
+        "--disable-auto-launch",
+    ]
+    if enable_triton:
+        cmd.append("--enable-triton-backend")
+    cmd.extend(["--preview-method", os.environ.get("COMFYUI_PREVIEW_METHOD", "taesd")])
+    cmd.extend(os.environ.get("COMFYUI_EXTRA_ARGS", "").split())
+    return cmd
+
+
 def _boot_comfy():
     try:
         _http("/system_stats", timeout=3)
@@ -167,13 +224,7 @@ def _boot_comfy():
         return None
     except Exception:
         pass
-    cmd = [
-        "python3", "main.py",
-        "--listen", COMFY_LISTEN, "--port", str(COMFY_PORT),
-        "--disable-auto-launch",
-        "--enable-triton-backend",
-        "--preview-method", os.environ.get("COMFYUI_PREVIEW_METHOD", "taesd"),
-    ] + os.environ.get("COMFYUI_EXTRA_ARGS", "").split()
+    cmd = _build_comfy_cmd()
     comfy_log = open(COMFY_LOG_PATH, "ab", buffering=0)
     proc = subprocess.Popen(
         cmd,
@@ -544,6 +595,29 @@ def system_telemetry() -> dict[str, Any]:
                     info["torch_vram_free_mb"] = round(d0["torch_vram_free"] / (1024 * 1024))
     except Exception:
         pass
+
+    if info["gpu_name"] is None:
+        try:
+            res = subprocess.run(
+                [
+                    "nvidia-smi",
+                    "--query-gpu=name,memory.total,memory.free",
+                    "--format=csv,noheader,nounits",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=2,
+            )
+            if res.returncode == 0 and res.stdout.strip():
+                parts = [p.strip() for p in res.stdout.strip().splitlines()[0].split(",")]
+                if parts and parts[0]:
+                    info["gpu_name"] = parts[0]
+                if len(parts) >= 2 and parts[1]:
+                    info["vram_total_mb"] = round(float(parts[1]))
+                if len(parts) >= 3 and parts[2]:
+                    info["vram_free_mb"] = round(float(parts[2]))
+        except Exception:
+            pass
 
     try:
         if os.path.isdir(VOL_ROOT):
@@ -1488,6 +1562,7 @@ def _collect_outputs(
 def health_payload() -> dict[str, Any]:
     return {
         "status": "ok",
+        "provider": _detect_provider(),
         "api_version": API_VERSION,
         "capabilities": list(CAPABILITIES),
         "profiles": active_profiles(),

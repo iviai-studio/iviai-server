@@ -16,6 +16,11 @@ on:
         required: false
         default: ""
         type: string
+      publish_colab_bundle:
+        description: "Build and upload iviai-colab-bundle.tar.gz artifact"
+        required: false
+        default: true
+        type: boolean
 
 concurrency:
   group: docker-publish-${{ github.ref }}
@@ -131,3 +136,91 @@ jobs:
             MODEL_PROFILES=${{ github.event.inputs.model_profiles || 'core,mmh3' }}
           cache-from: type=registry,ref=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:buildcache
           cache-to: type=registry,ref=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:buildcache,mode=max
+
+  publish-colab-bundle:
+    needs: test
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/v') || github.event.inputs.publish_colab_bundle == 'true'
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Resolve bundle version
+        id: ver
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            VER="${GITHUB_REF_NAME}"
+          else
+            VER="$(jq -r '.version // "v0.1.0"' .runpod/hub.json 2>/dev/null || echo 'v0.1.0')"
+          fi
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+
+      - name: Stage and package Google Colab bundle
+        run: |
+          VER="${{ steps.ver.outputs.version }}"
+          STAGE="/tmp/colab-bundle"
+          rm -rf "$STAGE"
+          mkdir -p "$STAGE/server/manifests"
+
+          COMFYUI_REF="$(python3 fetch_custom_nodes.py --manifest custom-nodes.json --print-comfyui-ref)"
+          git clone --depth 1 --branch "$COMFYUI_REF" https://github.com/comfyanonymous/ComfyUI.git "$STAGE/ComfyUI"
+          rm -rf "$STAGE/ComfyUI/.git"
+
+          python3 fetch_custom_nodes.py --manifest custom-nodes.json --dest "$STAGE/ComfyUI/custom_nodes"
+
+          if [ -f "$STAGE/ComfyUI/custom_nodes/ComfyUI-Upscaler-TensorRT-Auto/utilities.py" ]; then
+            python3 patch_upscaler_aspect.py "$STAGE/ComfyUI/custom_nodes/ComfyUI-Upscaler-TensorRT-Auto/utilities.py"
+          fi
+
+          cp handler.py pod_server.py update-models.sh colab-bootstrap.sh fetch_custom_nodes.py custom-nodes.json patch_upscaler_aspect.py models-deprecated.txt "$STAGE/server/"
+          cp -r manifests/. "$STAGE/server/manifests/"
+          chmod +x "$STAGE/server/update-models.sh" "$STAGE/server/colab-bootstrap.sh" "$STAGE/server/fetch_custom_nodes.py"
+
+          python3 - "$STAGE/bundle-meta.json" "$VER" "$COMFYUI_REF" "${{ github.sha }}" << 'PY'
+          import json, sys, time
+          out_path, ver, comfy_ref, sha = sys.argv[1:5]
+          with open(out_path, "w", encoding="utf-8") as f:
+              json.dump({
+                  "version": ver,
+                  "comfyui_ref": comfy_ref,
+                  "git_sha": sha,
+                  "built_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+              }, f, indent=2)
+          PY
+
+          mkdir -p dist
+          VERSIONED="dist/iviai-colab-bundle-${VER}.tar.gz"
+          LATEST="dist/iviai-colab-bundle.tar.gz"
+          tar -czf "$VERSIONED" -C "$STAGE" .
+          cp "$VERSIONED" "$LATEST"
+          (cd dist && sha256sum "iviai-colab-bundle-${VER}.tar.gz" "iviai-colab-bundle.tar.gz" > iviai-colab-bundle-SHA256SUMS.txt)
+          ls -lh dist/
+
+      - name: Upload bundle workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: iviai-colab-bundle-${{ steps.ver.outputs.version }}
+          path: dist/
+
+      - name: Attach bundle to GitHub Release (tags only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VER="${{ steps.ver.outputs.version }}"
+          if ! gh release view "$VER" >/dev/null 2>&1; then
+            gh release create "$VER" --title "$VER" --generate-notes
+          fi
+          gh release upload "$VER" \
+            "dist/iviai-colab-bundle-${VER}.tar.gz" \
+            "dist/iviai-colab-bundle.tar.gz" \
+            "dist/iviai-colab-bundle-SHA256SUMS.txt" \
+            --clobber

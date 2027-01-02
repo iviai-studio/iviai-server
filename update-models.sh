@@ -21,6 +21,12 @@ MODEL_PROFILES="${MODEL_PROFILES:-}"
 SCRIPT_PATH="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
+OLD_MODEL_PROFILES_SET=0
+[ -n "${MODEL_PROFILES:-}" ] && OLD_MODEL_PROFILES_SET=1
+INCLUDE_FILES_ARG=""
+INCLUDE_FILES="${INCLUDE_FILES:-}"
+SKIP_TRT_MODE="${SKIP_TRT:-0}"
+TRT_COMPAT_SM="${TRT_COMPAT_SM:-12.0}"
 DRY_RUN=0
 MISSING_ONLY=0
 USE_LOCAL=0
@@ -39,7 +45,10 @@ usage() {
 Usage: bash update-models.sh [OPTIONS]
 
 Model sync options:
-  --profiles <csv>         Comma-separated model profiles (default: core,mmh3)
+  --profiles <csv>         Comma-separated model profiles (default: core,mmh3; supports qwen-all, all)
+  --include-files <arg>    File path or comma-separated <subdir>/<filename> entries to sync selectively
+  --skip-trt               Skip prebuilt TensorRT (.trt / tensorrt/*) entries
+  --skip-trt-auto          Skip .trt entries when detected GPU compute_cap is not in TRT_COMPAT_SM (default: 12.0)
   --dry-run                Show what would be downloaded, updated, or removed
   --missing-only           Only download missing models (skip HEAD update checks)
   --local                  Use local manifests/<profile>.txt on the volume
@@ -57,7 +66,7 @@ Output & cache cleanup options:
   --clean-cache            Also remove models/.trash/, .xet_cache/, and .tmp_hf_* dirs
 
 General options:
-  --vol-root <path>        Override Network Volume mount path
+  --vol-root <path>        Override Network Volume / storage root path
   -h, --help               Show this help message
 EOF
 }
@@ -65,6 +74,9 @@ EOF
 while [ $# -gt 0 ]; do
     case "$1" in
         --profiles)           shift; MODEL_PROFILES_ARG="${1:-}" ;;
+        --include-files)      shift; INCLUDE_FILES_ARG="${1:-}" ;;
+        --skip-trt)           SKIP_TRT_MODE="1" ;;
+        --skip-trt-auto)      SKIP_TRT_MODE="auto" ;;
         --dry-run)            DRY_RUN=1 ;;
         --missing-only)       MISSING_ONLY=1 ;;
         --local)              USE_LOCAL=1 ;;
@@ -104,12 +116,20 @@ load_pid1_env() {
     fi
 }
 
-for _v in HF_TOKEN HUGGINGFACE_TOKEN HUGGING_FACE_HUB_TOKEN GITHUB_TOKEN GH_TOKEN VOL_ROOT MODEL_PROFILES; do
+PID1_VOL_ROOT_BEFORE="${VOL_ROOT:-}"
+for _v in HF_TOKEN HUGGINGFACE_TOKEN HUGGING_FACE_HUB_TOKEN GITHUB_TOKEN GH_TOKEN VOL_ROOT MODEL_PROFILES INCLUDE_FILES SKIP_TRT; do
     load_pid1_env "$_v"
 done
+[ -n "${MODEL_PROFILES:-}" ] && OLD_MODEL_PROFILES_SET=1
+[ -n "$INCLUDE_FILES_ARG" ] && INCLUDE_FILES="$INCLUDE_FILES_ARG"
+[ "$SKIP_TRT_MODE" = "0" ] && [ -n "${SKIP_TRT:-}" ] && SKIP_TRT_MODE="$SKIP_TRT"
 
 [ -n "$MODEL_PROFILES_ARG" ] && MODEL_PROFILES="$MODEL_PROFILES_ARG"
-MODEL_PROFILES="${MODEL_PROFILES:-core,mmh3}"
+if [ -n "$INCLUDE_FILES" ] && [ -z "$MODEL_PROFILES_ARG" ] && [ "$OLD_MODEL_PROFILES_SET" = 0 ]; then
+    MODEL_PROFILES="all"
+else
+    MODEL_PROFILES="${MODEL_PROFILES:-core,mmh3}"
+fi
 
 expand_profiles() {
     local raw_csv="$1"
@@ -122,6 +142,7 @@ expand_profiles() {
         [ -z "$p" ] && continue
         case "$p" in
             qwen-all) _expanded=("qwen21" "krea2" "pimpmypony") ;;
+            all)      _expanded=("core" "mmh3" "qwen21" "krea2" "pimpmypony" "ltx25") ;;
             *)        _expanded=("$p") ;;
         esac
         for sub in "${_expanded[@]}"; do
@@ -141,23 +162,34 @@ EXPANDED_PROFILES="$(expand_profiles "$MODEL_PROFILES")"
 HF_TOKEN="${HF_TOKEN:-${HUGGINGFACE_TOKEN:-${HUGGING_FACE_HUB_TOKEN:-}}}"
 GITHUB_TOKEN="${GITHUB_TOKEN:-${GH_TOKEN:-}}"
 
+EXPLICIT_VOL_ROOT=0
 if [ -n "$VOL_ROOT_ARG" ]; then
     VOL_ROOT="$VOL_ROOT_ARG"
-elif [ -n "${VOL_ROOT:-}" ] && [ -d "$VOL_ROOT" ]; then
-    :
+    EXPLICIT_VOL_ROOT=1
+elif [ -n "$PID1_VOL_ROOT_BEFORE" ] || [ -n "${VOL_ROOT:-}" ]; then
+    EXPLICIT_VOL_ROOT=1
 elif [ -d "$SCRIPT_DIR/models" ] || [ "$SCRIPT_DIR" = "/workspace" ] || [ "$SCRIPT_DIR" = "/runpod-volume" ]; then
     VOL_ROOT="$SCRIPT_DIR"
 elif [ -d /workspace ]; then
     VOL_ROOT="/workspace"
 elif [ -d /runpod-volume ]; then
     VOL_ROOT="/runpod-volume"
+elif [ -d /content/iviai ]; then
+    VOL_ROOT="/content/iviai"
 else
     VOL_ROOT="$SCRIPT_DIR"
 fi
 
 if [ ! -d "$VOL_ROOT" ]; then
-    echo "error: volume root '$VOL_ROOT' does not exist" >&2
-    exit 1
+    if [ "$EXPLICIT_VOL_ROOT" = 1 ] && [ "$DRY_RUN" = 0 ]; then
+        mkdir -p "$VOL_ROOT" || {
+            echo "error: failed to create volume root '$VOL_ROOT'" >&2
+            exit 1
+        }
+    else
+        echo "error: volume root '$VOL_ROOT' does not exist" >&2
+        exit 1
+    fi
 fi
 
 M="$VOL_ROOT/models"
@@ -173,13 +205,22 @@ write_prep_status() {
     local skip_n="${5:-0}"
     local fail_n="${6:-0}"
     local failed_list="${7:-}"
+    local stage="${8:-models_download}"
+    local current_file="${9:-}"
+    local file_index="${10:-0}"
+    local dl_bytes="${11:-0}"
+    local tot_bytes="${12:-0}"
     if command -v python3 >/dev/null 2>&1; then
-        python3 - "$PREP_STATUS" "$status" "$VOL_ROOT" "$EXPANDED_PROFILES" "$total_n" "$ok_n" "$skip_n" "$fail_n" "$err_msg" "$failed_list" << 'PY' || true
+        python3 - "$PREP_STATUS" "$status" "$VOL_ROOT" "$EXPANDED_PROFILES" "$total_n" "$ok_n" "$skip_n" "$fail_n" "$err_msg" "$failed_list" "$stage" "$current_file" "$file_index" "$dl_bytes" "$tot_bytes" << 'PY' || true
 import json, os, sys, time
-path, status, vol_root, profiles, total_n, ok_n, skip_n, fail_n, err_msg, failed_raw = sys.argv[1:11]
+(
+    path, status, vol_root, profiles, total_n, ok_n, skip_n, fail_n,
+    err_msg, failed_raw, stage, current_file, file_index, dl_bytes, tot_bytes,
+) = sys.argv[1:16]
 failed_models = [x for x in failed_raw.split("\n") if x.strip()]
 payload = {
     "status": status,
+    "stage": stage,
     "vol_root": vol_root,
     "profiles": [p.strip() for p in profiles.split(",") if p.strip()],
     "total": int(total_n),
@@ -187,6 +228,11 @@ payload = {
     "skipped": int(skip_n),
     "failed": int(fail_n),
     "failed_models": failed_models,
+    "current_file": current_file or None,
+    "file_index": int(file_index),
+    "file_count": int(total_n),
+    "downloaded_bytes": int(dl_bytes),
+    "total_bytes": int(tot_bytes),
     "error": err_msg or None,
     "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
 }
@@ -412,7 +458,7 @@ sync_models() {
     local manifest_active="/tmp/iviai-server-manifest.$$.txt"
     : > "$manifest_raw"
     : > "$manifest_active"
-    mkdir -p "$VOL_ROOT/manifests"
+    [ "$DRY_RUN" = 0 ] && mkdir -p "$VOL_ROOT/manifests" || true
 
     IFS=',' read -ra PROFILES <<< "$EXPANDED_PROFILES"
     for p in "${PROFILES[@]}"; do
@@ -432,7 +478,7 @@ sync_models() {
             rm -f "$p_tmp"
         fi
         if [ "$loaded" = 0 ]; then
-            for cand in "$p_local" "${MANIFESTS_DIR:-}/$p.txt" "/opt/serverless/manifests/$p.txt"; do
+            for cand in "$p_local" "${MANIFESTS_DIR:-}/$p.txt" "$SCRIPT_DIR/manifests/$p.txt" "/opt/serverless/manifests/$p.txt"; do
                 if [ -n "$cand" ] && [ -f "$cand" ]; then
                     cat "$cand" >> "$manifest_raw"
                     printf '\n' >> "$manifest_raw"
@@ -452,8 +498,120 @@ sync_models() {
     if [ ! -s "$manifest_active" ]; then
         rm -f "$manifest_active"
         echo "error: no active profile manifests resolved for '$EXPANDED_PROFILES'" >&2
-        write_prep_status "error" "no active profile manifests resolved for '$EXPANDED_PROFILES'"
+        write_prep_status "error" "no active profile manifests resolved for '$EXPANDED_PROFILES'" 0 0 0 0 "" "error"
         return 1
+    fi
+
+    # Optional TensorRT skip filtering (default SKIP_TRT=0 preserves Blackwell Pod/Maintenance behavior).
+    local effective_skip_trt=0
+    case "$(printf '%s' "$SKIP_TRT_MODE" | tr '[:upper:]' '[:lower:]')" in
+        1|true|yes|on)
+            effective_skip_trt=1
+            echo "[SKIP-TRT] skipping prebuilt TensorRT (.trt / tensorrt/*) entries (--skip-trt)"
+            ;;
+        auto)
+            if command -v nvidia-smi >/dev/null 2>&1; then
+                local gpu_cc=""
+                gpu_cc=$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>/dev/null | head -n1 | tr -d '[:space:]' || true)
+                if [ -n "$gpu_cc" ]; then
+                    local cc_match=0
+                    local _c
+                    IFS=',' read -ra _compat_sms <<< "$TRT_COMPAT_SM"
+                    for _c in "${_compat_sms[@]}"; do
+                        _c="$(echo "$_c" | xargs)"
+                        if [ -n "$_c" ] && [ "$gpu_cc" = "$_c" ]; then
+                            cc_match=1
+                            break
+                        fi
+                    done
+                    if [ "$cc_match" = 0 ]; then
+                        effective_skip_trt=1
+                        echo "[SKIP-TRT] GPU compute_cap=${gpu_cc} not in TRT_COMPAT_SM=${TRT_COMPAT_SM} — skipping .trt entries"
+                    else
+                        echo "[SKIP-TRT] GPU compute_cap=${gpu_cc} matches TRT_COMPAT_SM=${TRT_COMPAT_SM} — keeping .trt entries"
+                    fi
+                fi
+            fi
+            ;;
+    esac
+
+    if [ "$effective_skip_trt" = 1 ]; then
+        local manifest_notrt="/tmp/iviai-server-manifest-notrt.$$.txt"
+        while IFS=$'\t' read -r sub name url; do
+            case "$sub" in ''|\#*) continue;; esac
+            if [[ "$sub" == "tensorrt" || "$sub" == tensorrt/* || "$name" == *.trt ]]; then
+                echo "[SKIP-TRT] skipped ${sub}/${name}"
+            else
+                printf '%s\t%s\t%s\n' "$sub" "$name" "$url" >> "$manifest_notrt"
+            fi
+        done < "$manifest_active"
+        if [ -f "$manifest_notrt" ]; then
+            mv -f "$manifest_notrt" "$manifest_active"
+        else
+            : > "$manifest_active"
+        fi
+    fi
+
+    # Optional granular file inclusion filter (--include-files <file_or_csv>).
+    if [ -n "$INCLUDE_FILES" ]; then
+        local manifest_filt="/tmp/iviai-server-manifest-filt.$$.txt"
+        python3 - "$INCLUDE_FILES" "$manifest_active" "$manifest_filt" << 'PY' || true
+import os, sys
+
+spec, src_path, dst_path = sys.argv[1:4]
+wanted = []
+seen_w = set()
+if os.path.isfile(spec):
+    with open(spec, "r", encoding="utf-8") as f:
+        raw_items = f.read().splitlines()
+else:
+    raw_items = spec.split(",")
+
+for raw in raw_items:
+    item = raw.strip()
+    if not item or item.startswith("#"):
+        continue
+    if "\t" in item:
+        parts = [p.strip() for p in item.split("\t") if p.strip()]
+        norm = "/".join(parts[:2]) if len(parts) >= 2 else parts[0]
+    else:
+        norm = item.replace("\\", "/").lstrip("/")
+    norm = "/".join(seg for seg in norm.split("/") if seg)
+    if norm and norm not in seen_w:
+        seen_w.add(norm)
+        wanted.append(norm)
+
+wanted_set = set(wanted)
+matched = set()
+with open(src_path, "r", encoding="utf-8") as src, open(dst_path, "w", encoding="utf-8") as dst:
+    for line in src:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        parts = line.rstrip("\r\n").split("\t")
+        if len(parts) < 3:
+            continue
+        rel = f"{parts[0]}/{parts[1]}"
+        if rel in wanted_set:
+            dst.write("\t".join(parts[:3]) + "\n")
+            matched.add(rel)
+
+for missing in wanted:
+    if missing not in matched:
+        print(f"[include-files] warning: requested entry '{missing}' not found in active manifests", file=sys.stderr)
+PY
+        if [ -f "$manifest_filt" ]; then
+            mv -f "$manifest_filt" "$manifest_active"
+        else
+            rm -f "$manifest_filt"
+            : > "$manifest_active"
+        fi
+        if [ ! -s "$manifest_active" ]; then
+            rm -f "$manifest_active"
+            echo "error: no manifest entries matched --include-files '${INCLUDE_FILES}'" >&2
+            write_prep_status "error" "no manifest entries matched --include-files '${INCLUDE_FILES}'" 0 0 0 0 "" "error"
+            return 1
+        fi
     fi
 
     if [ "$DRY_RUN" = 0 ] && command -v flock >/dev/null 2>&1; then
@@ -474,7 +632,9 @@ sync_models() {
                 rm -f "$dep_tmp"
             fi
         fi
-        if [ ! -f "$dep_file" ] && [ -f "/opt/serverless/models-deprecated.txt" ]; then
+        if [ ! -f "$dep_file" ] && [ -f "$SCRIPT_DIR/models-deprecated.txt" ]; then
+            dep_file="$SCRIPT_DIR/models-deprecated.txt"
+        elif [ ! -f "$dep_file" ] && [ -f "/opt/serverless/models-deprecated.txt" ]; then
             dep_file="/opt/serverless/models-deprecated.txt"
         fi
         if [ -f "$dep_file" ]; then
@@ -496,10 +656,13 @@ sync_models() {
         rm -f "$dep_tmp"
     fi
 
-    mkdir -p "$M"
+    [ "$DRY_RUN" = 0 ] && mkdir -p "$M" || true
     local total done_n=0 c_dl=0 c_upd=0 c_ok=0 c_fail=0 failed_list=""
+    local dl_bytes=0 tot_bytes=0
     total=$(grep -vc '^\s*\(#\|$\)' "$manifest_active" || true)
-    emit_event "{\"event\":\"start\",\"total\":${total:-0},\"profiles\":\"$(_json_escape "$EXPANDED_PROFILES")\"}"
+    total="${total:-0}"
+    emit_event "{\"event\":\"start\",\"total\":${total},\"profiles\":\"$(_json_escape "$EXPANDED_PROFILES")\"}"
+    [ "$DRY_RUN" = 0 ] && write_prep_status "downloading" "" "$total" 0 0 0 "" "models_download" "" 0 0 0
 
     while IFS=$'\t' read -r sub name url; do
         case "$sub" in ''|\#*) continue;; esac
@@ -517,25 +680,39 @@ sync_models() {
             [ "$DRY_RUN" = 1 ] && { c_dl=$((c_dl + 1)); continue; }
             emit_event "{\"event\":\"downloading\",\"index\":${done_n},\"total\":${total},\"downloaded\":$((c_dl + c_upd)),\"skipped\":${c_ok},\"failed\":${c_fail},\"file\":\"$(_json_escape "$rel")\",\"resuming\":${resuming}}"
             probe_remote "$url" || true
+            if [ -n "${REMOTE_SIZE:-}" ]; then
+                tot_bytes=$((tot_bytes + REMOTE_SIZE))
+            fi
+            write_prep_status "downloading" "" "$total" "$((c_dl + c_upd))" "$c_ok" "$c_fail" "$failed_list" "models_download" "$rel" "$done_n" "$dl_bytes" "$tot_bytes"
             if download_model "$url" "$dest" "$REMOTE_SIZE"; then
-                save_etag "$rel" "$REMOTE_ETAG" "${REMOTE_SIZE:-$(stat -c%s "$dest" 2>/dev/null || echo 0)}"
+                local got_sz
+                got_sz=$(stat -c%s "$dest" 2>/dev/null || echo 0)
+                dl_bytes=$((dl_bytes + got_sz))
+                [ -z "${REMOTE_SIZE:-}" ] && tot_bytes=$((tot_bytes + got_sz))
+                save_etag "$rel" "$REMOTE_ETAG" "${REMOTE_SIZE:-$got_sz}"
                 c_dl=$((c_dl + 1))
                 emit_event "{\"event\":\"progress\",\"index\":${done_n},\"total\":${total},\"downloaded\":$((c_dl + c_upd)),\"skipped\":${c_ok},\"failed\":${c_fail},\"file\":\"$(_json_escape "$rel")\"}"
+                write_prep_status "downloading" "" "$total" "$((c_dl + c_upd))" "$c_ok" "$c_fail" "$failed_list" "models_download" "$rel" "$done_n" "$dl_bytes" "$tot_bytes"
             else
                 c_fail=$((c_fail + 1))
                 failed_list="${failed_list}${rel} — ${LAST_DL_ERROR}"$'\n'
                 emit_event "{\"event\":\"fail\",\"index\":${done_n},\"total\":${total},\"downloaded\":$((c_dl + c_upd)),\"skipped\":${c_ok},\"failed\":${c_fail},\"file\":\"$(_json_escape "$rel")\",\"reason\":\"$(_json_escape "$LAST_DL_ERROR")\"}"
+                write_prep_status "downloading" "" "$total" "$((c_dl + c_upd))" "$c_ok" "$c_fail" "$failed_list" "models_download" "$rel" "$done_n" "$dl_bytes" "$tot_bytes"
             fi
             continue
         fi
+        local local_size
+        local_size=$(stat -c%s "$dest" 2>/dev/null || echo 0)
         if [ "$MISSING_ONLY" = 1 ]; then
             echo "[$done_n/$total] OK       $rel (present)"
             c_ok=$((c_ok + 1))
+            dl_bytes=$((dl_bytes + local_size))
+            tot_bytes=$((tot_bytes + local_size))
             emit_event "{\"event\":\"progress\",\"index\":${done_n},\"total\":${total},\"downloaded\":$((c_dl + c_upd)),\"skipped\":${c_ok},\"failed\":${c_fail},\"file\":\"$(_json_escape "$rel")\"}"
+            [ "$DRY_RUN" = 0 ] && write_prep_status "downloading" "" "$total" "$((c_dl + c_upd))" "$c_ok" "$c_fail" "$failed_list" "models_download" "$rel" "$done_n" "$dl_bytes" "$tot_bytes"
             continue
         fi
-        local local_size saved_etag reason=""
-        local_size=$(stat -c%s "$dest" 2>/dev/null || echo 0)
+        local saved_etag reason=""
         saved_etag=$(get_saved_etag "$rel")
         if probe_remote "$url"; then
             if [ -n "$REMOTE_SIZE" ] && [ "$local_size" != "$REMOTE_SIZE" ]; then
@@ -546,29 +723,47 @@ sync_models() {
             if [ -n "$reason" ]; then
                 echo "[$done_n/$total] UPDATE   $rel — $reason"
                 [ "$DRY_RUN" = 1 ] && { c_upd=$((c_upd + 1)); continue; }
+                if [ -n "${REMOTE_SIZE:-}" ]; then
+                    tot_bytes=$((tot_bytes + REMOTE_SIZE))
+                fi
                 emit_event "{\"event\":\"downloading\",\"index\":${done_n},\"total\":${total},\"downloaded\":$((c_dl + c_upd)),\"skipped\":${c_ok},\"failed\":${c_fail},\"file\":\"$(_json_escape "$rel")\",\"resuming\":false}"
+                write_prep_status "downloading" "" "$total" "$((c_dl + c_upd))" "$c_ok" "$c_fail" "$failed_list" "models_download" "$rel" "$done_n" "$dl_bytes" "$tot_bytes"
                 if download_model "$url" "$dest" "$REMOTE_SIZE"; then
-                    save_etag "$rel" "$REMOTE_ETAG" "${REMOTE_SIZE:-$(stat -c%s "$dest" 2>/dev/null || echo 0)}"
+                    local upd_sz
+                    upd_sz=$(stat -c%s "$dest" 2>/dev/null || echo 0)
+                    dl_bytes=$((dl_bytes + upd_sz))
+                    [ -z "${REMOTE_SIZE:-}" ] && tot_bytes=$((tot_bytes + upd_sz))
+                    save_etag "$rel" "$REMOTE_ETAG" "${REMOTE_SIZE:-$upd_sz}"
                     c_upd=$((c_upd + 1))
                     emit_event "{\"event\":\"progress\",\"index\":${done_n},\"total\":${total},\"downloaded\":$((c_dl + c_upd)),\"skipped\":${c_ok},\"failed\":${c_fail},\"file\":\"$(_json_escape "$rel")\"}"
+                    write_prep_status "downloading" "" "$total" "$((c_dl + c_upd))" "$c_ok" "$c_fail" "$failed_list" "models_download" "$rel" "$done_n" "$dl_bytes" "$tot_bytes"
                 else
                     c_fail=$((c_fail + 1))
                     failed_list="${failed_list}${rel} — ${LAST_DL_ERROR}"$'\n'
                     emit_event "{\"event\":\"fail\",\"index\":${done_n},\"total\":${total},\"downloaded\":$((c_dl + c_upd)),\"skipped\":${c_ok},\"failed\":${c_fail},\"file\":\"$(_json_escape "$rel")\",\"reason\":\"$(_json_escape "$LAST_DL_ERROR")\"}"
+                    write_prep_status "downloading" "" "$total" "$((c_dl + c_upd))" "$c_ok" "$c_fail" "$failed_list" "models_download" "$rel" "$done_n" "$dl_bytes" "$tot_bytes"
                 fi
             else
                 echo "[$done_n/$total] OK       $rel"
                 c_ok=$((c_ok + 1))
+                dl_bytes=$((dl_bytes + local_size))
+                tot_bytes=$((tot_bytes + local_size))
                 emit_event "{\"event\":\"progress\",\"index\":${done_n},\"total\":${total},\"downloaded\":$((c_dl + c_upd)),\"skipped\":${c_ok},\"failed\":${c_fail},\"file\":\"$(_json_escape "$rel")\"}"
+                [ "$DRY_RUN" = 0 ] && write_prep_status "downloading" "" "$total" "$((c_dl + c_upd))" "$c_ok" "$c_fail" "$failed_list" "models_download" "$rel" "$done_n" "$dl_bytes" "$tot_bytes"
             fi
         else
             echo "[$done_n/$total] WARN     $rel (HEAD check failed)"
             c_ok=$((c_ok + 1))
+            dl_bytes=$((dl_bytes + local_size))
+            tot_bytes=$((tot_bytes + local_size))
             emit_event "{\"event\":\"progress\",\"index\":${done_n},\"total\":${total},\"downloaded\":$((c_dl + c_upd)),\"skipped\":${c_ok},\"failed\":${c_fail},\"file\":\"$(_json_escape "$rel")\"}"
+            [ "$DRY_RUN" = 0 ] && write_prep_status "downloading" "" "$total" "$((c_dl + c_upd))" "$c_ok" "$c_fail" "$failed_list" "models_download" "$rel" "$done_n" "$dl_bytes" "$tot_bytes"
         fi
     done < "$manifest_active"
 
-    if [ "$PRUNE_MODELS" = 1 ] && [ -d "$M" ]; then
+    if [ "$PRUNE_MODELS" = 1 ] && [ -n "$INCLUDE_FILES" ]; then
+        echo "[PRUNE]  warning: skipping --prune-models because --include-files is active (partial sync guard)" >&2
+    elif [ "$PRUNE_MODELS" = 1 ] && [ -d "$M" ]; then
         while IFS= read -r -d '' f; do
             local rel="${f#$M/}"
             case "$rel" in
@@ -590,9 +785,9 @@ sync_models() {
     local sync_elapsed=$(( $(date +%s) - sync_start_ts ))
     echo "── Summary: ok=$c_ok downloaded=$c_dl updated=$c_upd failed=$c_fail elapsed=$(format_duration "$sync_elapsed") ──"
     if [ "$c_fail" -gt 0 ]; then
-        write_prep_status "partial" "Failed to download ${c_fail} model(s) onto ${VOL_ROOT}" "$total" "$((c_dl + c_upd))" "$c_ok" "$c_fail" "$failed_list"
+        write_prep_status "partial" "Failed to download ${c_fail} model(s) onto ${VOL_ROOT}" "$total" "$((c_dl + c_upd))" "$c_ok" "$c_fail" "$failed_list" "partial" "" "$done_n" "$dl_bytes" "$tot_bytes"
     else
-        write_prep_status "ok" "" "$total" "$((c_dl + c_upd))" "$c_ok" "0" ""
+        write_prep_status "ok" "" "$total" "$((c_dl + c_upd))" "$c_ok" "0" "" "ready" "" "$done_n" "$dl_bytes" "$tot_bytes"
         if [ "$DRY_RUN" = 0 ] && command -v python3 >/dev/null 2>&1; then
             python3 - "$M/.iviai-profiles.json" "$EXPANDED_PROFILES" "$total" "$((c_dl + c_upd))" "$c_ok" "$PRUNE_MODELS" << 'PY' || true
 import json, os, sys, time

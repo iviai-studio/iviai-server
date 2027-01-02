@@ -5,50 +5,24 @@ FROM ${BASE_IMAGE}
 ENV GIT_TERMINAL_PROMPT=0
 
 # ──────────────────────────────────────────────────────────────────────────────
-# Custom nodes — Core / Universal layer (pinned by commit SHA / release tag)
+# Custom nodes — SSoT driven by custom-nodes.json (pinned commit SHA / release tag)
 # ──────────────────────────────────────────────────────────────────────────────
+COPY custom-nodes.json /opt/serverless/custom-nodes.json
+COPY fetch_custom_nodes.py /opt/serverless/fetch_custom_nodes.py
+RUN sed -i 's/\r$//' /opt/serverless/custom-nodes.json /opt/serverless/fetch_custom_nodes.py
+
 ARG NODES_BUST=0
-RUN echo "nodes bust: ${NODES_BUST}" && dl() { \
-    local user="$1" repo="$2" ref="$3" dir="$4"; \
-    local dest="/opt/comfyui-baked/custom_nodes/$dir"; \
-    echo "Fetching $user/$repo ($ref) -> $dir"; \
-    rm -rf "$dest" && mkdir -p "$dest" && \
-    git -C "$dest" init -q && \
-    git -C "$dest" fetch --depth 1 "https://github.com/$user/$repo.git" "$ref" && \
-    git -C "$dest" checkout -q FETCH_HEAD; \
-  } && \
-    cd /opt/comfyui-baked/custom_nodes && \
-    dl Kosinkadink ComfyUI-VideoHelperSuite 079c7abc852394afeec2f516696b13372e23fb35 ComfyUI-VideoHelperSuite && \
-    dl yolain ComfyUI-Easy-Use f552f400d00bd4d5f9b87fde72ec5759a7626a10 ComfyUI-Easy-Use && \
-    dl huchukato ComfyUI-QwenVL-Mod 37fe39a44bed789d0ea8c497a2ec69400c0e9fc3 ComfyUI-QwenVL-Mod && \
-    dl huchukato ComfyUI-ForgePack 3e716f1869a75c3035b0d460a581e79a28eebfba ComfyUI-ForgePack && \
-    dl huchukato ComfyUI-RIFE-TensorRT-Auto 613508ec49689b7075bccbeb39dbb816478cefd6 ComfyUI-RIFE-TensorRT-Auto && \
-    dl huchukato ComfyUI-Upscaler-TensorRT-Auto 7cb04186a7e06333f49e6227f4af584a386ac9fd ComfyUI-Upscaler-TensorRT-Auto && \
-    dl huchukato ComfyUI-TagForge v2.5.9 ComfyUI-TagForge && \
-    dl huchukato ComfyUI-PerfectVideoResolution f687a3bda12a905fab313e08152d57e04f60c8c6 ComfyUI-PerfectVideoResolution && \
-    dl huchukato ComfyUI-MiniMaxH3-Director-Enhanced cb9ecf29698b86ff5515d0dcf39878941c42c2b5 ComfyUI-MiniMaxH3-Director-Enhanced && \
-    dl huchukato ComfyUI-LTX-Director-Enhanced a4051cb26afa4c804449727dbb28513de7c23fd2 ComfyUI-LTX-Director-Enhanced && \
-    dl pixaroma ComfyUI-Pixaroma f1de92aa856cd050afcae1d8f5693a0c6248134c ComfyUI-Pixaroma && \
-    dl kijai ComfyUI-KJNodes 01cec8f4519e35fdbd4f3e40c8e72bcf3fe692db ComfyUI-KJNodes && \
-    dl ltdrdata ComfyUI-Impact-Pack 662a650a1242881b6f364bb8c23a34e7fe5686a8 ComfyUI-Impact-Pack && \
-    dl ltdrdata ComfyUI-Impact-Subpack b4bf952cde06df01eb3deff27d6dc6a9fc9d464a ComfyUI-Impact-Subpack && \
-    dl rgthree rgthree-comfy 274be266c91a00b99123230ba6b7cba210e48fd5 rgthree-comfy && \
-    dl huchukato ComfyUI-HuggingFace 406c2bb4312e6b03901c1634b4312eccbf3b5432 ComfyUI-HuggingFace && \
-    dl lbouaraba comfyui-krea2edit 13ef60f20828949becada815d3cbc371eb5ccaab comfyui-krea2edit && \
-    rm -rf /opt/comfyui-baked/custom_nodes/*/.git
+RUN echo "nodes bust: ${NODES_BUST}" && \
+    python3 /opt/serverless/fetch_custom_nodes.py \
+        --manifest /opt/serverless/custom-nodes.json \
+        --dest /opt/comfyui-baked/custom_nodes \
+        --layer core
 
 # Custom nodes — MiniMax H3 Two-Pass (2D Latent Upscaler + FilmGrainLTXV; no extra pip requirements)
-RUN dl() { \
-    local user="$1" repo="$2" ref="$3" dir="$4"; \
-    local dest="/opt/comfyui-baked/custom_nodes/$dir"; \
-    rm -rf "$dest" && mkdir -p "$dest" && \
-    git -C "$dest" init -q && \
-    git -C "$dest" fetch --depth 1 "https://github.com/$user/$repo.git" "$ref" && \
-    git -C "$dest" checkout -q FETCH_HEAD; \
-  } && \
-    dl LBH-123-AI Comfyui_Minimax_h3_latent_Upscaler f34cadb19f10fee7e36091b690cac39b4eb40573 Comfyui_Minimax_h3_latent_Upscaler && \
-    dl boobkake22 ComfyUI-FilmGrainLTXV 93266a0efcf093cbf197f89ff51a2892a0f4cc1b ComfyUI-FilmGrainLTXV && \
-    rm -rf /opt/comfyui-baked/custom_nodes/Comfyui_Minimax_h3_latent_Upscaler/.git /opt/comfyui-baked/custom_nodes/ComfyUI-FilmGrainLTXV/.git
+RUN python3 /opt/serverless/fetch_custom_nodes.py \
+        --manifest /opt/serverless/custom-nodes.json \
+        --dest /opt/comfyui-baked/custom_nodes \
+        --layer mmh3_twopass
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Requirements + RunPod serverless SDK
@@ -81,10 +55,11 @@ COPY stage_global_models.py /opt/serverless/stage_global_models.py
 COPY patch_upscaler_aspect.py /opt/serverless/patch_upscaler_aspect.py
 COPY serverless-entrypoint.sh /opt/serverless/entrypoint.sh
 COPY update-models.sh /opt/serverless/update-models.sh
+COPY colab-bootstrap.sh /opt/serverless/colab-bootstrap.sh
 COPY manifests /opt/serverless/manifests
 COPY models-deprecated.txt /opt/serverless/models-deprecated.txt
-RUN sed -i 's/\r$//' /opt/serverless/entrypoint.sh /opt/serverless/update-models.sh /opt/serverless/patch_upscaler_aspect.py /opt/serverless/manifests/*.txt /opt/serverless/models-deprecated.txt && \
-    chmod +x /opt/serverless/entrypoint.sh /opt/serverless/update-models.sh && \
+RUN sed -i 's/\r$//' /opt/serverless/entrypoint.sh /opt/serverless/update-models.sh /opt/serverless/colab-bootstrap.sh /opt/serverless/patch_upscaler_aspect.py /opt/serverless/manifests/*.txt /opt/serverless/models-deprecated.txt && \
+    chmod +x /opt/serverless/entrypoint.sh /opt/serverless/update-models.sh /opt/serverless/colab-bootstrap.sh && \
     python3 /opt/serverless/patch_upscaler_aspect.py /opt/comfyui-baked/custom_nodes/ComfyUI-Upscaler-TensorRT-Auto/utilities.py
 
 ARG MODEL_PROFILES="core,mmh3"

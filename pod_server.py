@@ -34,6 +34,7 @@ TERMINAL_STATES = {"COMPLETED", "FAILED", "CANCELLED", "TIMED_OUT"}
 _BYPASS_QUEUE_ACTIONS = {"health", "object_info"}
 
 _FILE_SIGN_KEY = (POD_API_KEY or secrets.token_hex(32)).encode()
+_STARTED_AT = time.monotonic()
 
 _JOBS: dict[str, dict[str, Any]] = {}
 _QUEUE: asyncio.Queue[str] | None = None
@@ -48,15 +49,28 @@ def _sign_file(job_id: str, filename: str) -> str:
     return hmac.new(_FILE_SIGN_KEY, msg, hashlib.sha256).hexdigest()[:32]
 
 
+def _is_loopback_host(host_or_url: str) -> bool:
+    raw = (host_or_url or "").strip()
+    if not raw:
+        return False
+    parsed = urllib.parse.urlparse(raw if "://" in raw else f"http://{raw}")
+    host = (parsed.hostname or "").strip().lower()
+    return host in ("127.0.0.1", "localhost", "::1")
+
+
 def _resolve_public_url(request: web.Request) -> str:
-    if POD_PUBLIC_URL:
+    proto = request.headers.get("X-Forwarded-Proto", request.scheme or "http").split(",")[0].strip()
+    req_host = request.headers.get("X-Forwarded-Host", request.host).split(",")[0].strip()
+    if POD_PUBLIC_URL and POD_PUBLIC_URL.lower() != "auto":
+        # When running behind a local SSH tunnel, prefer the request's loopback port so
+        # reconnections on a new forwarded port never emit stale file download URLs.
+        if _is_loopback_host(POD_PUBLIC_URL) and _is_loopback_host(req_host):
+            return f"{proto}://{req_host}"
         return POD_PUBLIC_URL
     pod_id = os.environ.get("RUNPOD_POD_ID", "").strip()
     if pod_id:
         return f"https://{pod_id}-{POD_PORT}.proxy.runpod.net"
-    proto = request.headers.get("X-Forwarded-Proto", request.scheme or "http").split(",")[0].strip()
-    host = request.headers.get("X-Forwarded-Host", request.host).split(",")[0].strip()
-    return f"{proto}://{host}" if host else ""
+    return f"{proto}://{req_host}" if req_host else ""
 
 
 def _prune_jobs() -> None:
@@ -491,7 +505,9 @@ async def _run_update_models(cmd: list[str], log_path: Path) -> None:
             rc = await proc.wait()
             _MAINTENANCE_STATE["returncode"] = rc
             _MAINTENANCE_STATE["status"] = "completed" if rc == 0 else "failed"
-            if rc != 0:
+            if rc == 0:
+                worker._OBJECT_INFO_CACHE = None
+            else:
                 _MAINTENANCE_STATE["error"] = f"exit code {rc}"
     except Exception as exc:
         _MAINTENANCE_STATE["status"] = "failed"
@@ -499,6 +515,43 @@ async def _run_update_models(cmd: list[str], log_path: Path) -> None:
     finally:
         _MAINTENANCE_STATE["finished_at"] = time.time()
         _MAINTENANCE_PROC = None
+
+
+def _resolve_update_models_script() -> str:
+    explicit = (os.environ.get("UPDATE_MODELS_SCRIPT") or "").strip()
+    if explicit:
+        return explicit
+    baked = "/opt/serverless/update-models.sh"
+    if os.path.isfile(baked):
+        return baked
+    return str(Path(__file__).resolve().parent / "update-models.sh")
+
+
+def _validate_include_files(raw: Any) -> list[str]:
+    if raw is None:
+        return []
+    if isinstance(raw, str):
+        items = [x.strip() for x in raw.split(",")]
+    elif isinstance(raw, list):
+        items = []
+        for x in raw:
+            if not isinstance(x, str):
+                raise ValueError("include_files entries must be strings")
+            items.append(x.strip())
+    else:
+        raise ValueError("include_files must be a list of strings or comma-separated string")
+
+    clean: list[str] = []
+    for entry in items:
+        if not entry:
+            continue
+        if any(ord(ch) < 32 for ch in entry) or "\x00" in entry:
+            raise ValueError(f"Invalid control character in include_files entry: {entry!r}")
+        norm = entry.replace("\\", "/")
+        if norm.startswith("/") or ".." in norm.split("/") or "/" not in norm:
+            raise ValueError(f"Invalid include_files entry (expected '<subdir>/<filename>'): {entry!r}")
+        clean.append(norm)
+    return clean
 
 
 async def handle_maintenance_update_models(request: web.Request) -> web.Response:
@@ -515,10 +568,22 @@ async def handle_maintenance_update_models(request: web.Request) -> web.Response
     except Exception:
         body = {}
 
-    script = os.environ.get("UPDATE_MODELS_SCRIPT", "/opt/serverless/update-models.sh")
+    try:
+        include_files = _validate_include_files(body.get("include_files"))
+    except ValueError as exc:
+        return web.json_response({"error": str(exc)}, status=400)
+
+    script = _resolve_update_models_script()
     cmd = [script]
     if body.get("profiles"):
         cmd.extend(["--profiles", str(body["profiles"])])
+    if include_files:
+        cmd.extend(["--include-files", ",".join(include_files)])
+    skip_trt = body.get("skip_trt")
+    if skip_trt is True or (isinstance(skip_trt, str) and skip_trt.strip().lower() in ("1", "true", "yes")):
+        cmd.append("--skip-trt")
+    elif isinstance(skip_trt, str) and skip_trt.strip().lower() == "auto":
+        cmd.append("--skip-trt-auto")
     if body.get("missing_only"):
         cmd.append("--missing-only")
     if body.get("dry_run"):
@@ -560,8 +625,14 @@ async def handle_health(request: web.Request) -> web.Response:
             counts["failed"] += 1
 
     payload = worker.health_payload()
+    sys_info = payload.get("system") if isinstance(payload.get("system"), dict) else {}
     payload.update({
         "mode": "pod",
+        "provider": payload.get("provider") or worker._detect_provider(),
+        "uptime_s": round(max(0.0, time.monotonic() - _STARTED_AT), 1),
+        "disk_free_gb": sys_info.get("disk_vol_free_gb"),
+        "disk_total_gb": sys_info.get("disk_vol_total_gb"),
+        "gpu_name": sys_info.get("gpu_name"),
         "auth_required": bool(POD_API_KEY),
         "jobs": counts,
         "workers": {"idle": 0 if counts["inProgress"] else 1, "running": counts["inProgress"]},
