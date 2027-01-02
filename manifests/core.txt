@@ -16,3 +16,5 @@ tensorrt/upscaler	2xLexicaRRDBNet_fp16_1x3x256x256_2x3x512x512_2x3x2048x2048_10.
 # ── TAESD live preview decoders ──
 vae_approx	taesd_decoder.pth	https://raw.githubusercontent.com/madebyollin/taesd/main/taesd_decoder.pth
 vae_approx	taesdxl_decoder.pth	https://raw.githubusercontent.com/madebyollin/taesd/main/taesdxl_decoder.pth
+# ── ForgeEnhance RIFE v4.26 (PyTorch, GPU-agnostic, shared by LTX 2.5 & MiniMax H3) ──
+frame_interpolation	rife_v4.26.safetensors	https://huggingface.co/Comfy-Org/Frame-Interpolation/resolve/main/frame_interpolation/rife_v4.26.safetensors

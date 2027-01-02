@@ -18,5 +18,3 @@ loras	LTX_10Eros-v15_LoRA_fro99-avgrank103.safetensors	https://huggingface.co/ma
 # ── RelayVSR x2 video upscale (1-step DiT + Flash VAE) ──
 diffusion_models	relayvsr_x2_lightx2v_int8_convrot.safetensors	https://huggingface.co/Comfy-Org/RelayVSR/resolve/main/diffusion_models/relayvsr_x2_lightx2v_int8_convrot.safetensors
 vae	relayvsr_flash_vae_x2_fp32.safetensors	https://huggingface.co/Comfy-Org/RelayVSR/resolve/main/vae/relayvsr_flash_vae_x2_fp32.safetensors
-# ── ForgeEnhance RIFE v4.26 (PyTorch, GPU-agnostic) ──
-frame_interpolation	rife_v4.26.safetensors	https://huggingface.co/Comfy-Org/Frame-Interpolation/resolve/main/frame_interpolation/rife_v4.26.safetensors
